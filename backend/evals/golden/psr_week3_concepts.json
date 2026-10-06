@@ -1,0 +1,29 @@
+{
+  "course": "Planning, Search & Reasoning",
+  "decks": {
+    "w03-01": "w03-01 Search-Based Navigation Planning.pdf",
+    "w03-02": "w03-02 Accelerating Search On Uniform-Cost Graphs.pdf"
+  },
+  "figure_pages": [
+    {"deck": "w03-01", "page": 2, "must_mention_any": ["graph", "node", "state", "edge", "arrow"]},
+    {"deck": "w03-02", "page": 10, "must_mention_any": ["grid", "cell", "arrow", "neighbor"]}
+  ],
+  "concepts": [
+    {"name": "Reachability graph", "pages": {"w03-01": [2, 3]}, "prereqs": [], "external_prereqs": ["STRIPS"]},
+    {"name": "Why navigation suits search", "pages": {"w03-01": [4]}, "prereqs": ["Reachability graph"]},
+    {"name": "BFS", "pages": {"w03-01": [5]}, "prereqs": ["Reachability graph"]},
+    {"name": "Dijkstra (priority queue, relaxation)", "pages": {"w03-01": [6]}, "prereqs": ["BFS"]},
+    {"name": "Dijkstra time complexity", "pages": {"w03-01": [7]}, "prereqs": ["Dijkstra (priority queue, relaxation)"]},
+    {"name": "Dijkstra optimality proof / non-negative weights", "pages": {"w03-01": [8, 9, 10, 11]}, "prereqs": ["Dijkstra (priority queue, relaxation)"]},
+    {"name": "Heuristic-only search", "pages": {"w03-01": [12, 13]}, "prereqs": ["Dijkstra (priority queue, relaxation)"]},
+    {"name": "A*", "pages": {"w03-01": [14, 16]}, "prereqs": ["Dijkstra (priority queue, relaxation)", "Heuristic-only search"]},
+    {"name": "Admissible heuristics", "pages": {"w03-01": [15]}, "prereqs": ["A*"]},
+    {"name": "Floyd-Warshall", "pages": {"w03-01": [17]}, "prereqs": ["Dijkstra (priority queue, relaxation)"]},
+    {"name": "What dominates real planning cost", "pages": {"w03-01": [18]}, "prereqs": ["A*"]},
+    {"name": "Tie-breaking", "pages": {"w03-02": [4]}, "prereqs": ["A*"]},
+    {"name": "Inflated heuristics", "pages": {"w03-02": [5]}, "prereqs": ["Admissible heuristics"]},
+    {"name": "Path symmetry on uniform grids", "pages": {"w03-02": [6]}, "prereqs": ["A*"]},
+    {"name": "Neighbor pruning, forced neighbors", "pages": {"w03-02": [9, 10, 11]}, "prereqs": ["Path symmetry on uniform grids"]},
+    {"name": "Jump-point search", "pages": {"w03-02": [7, 8, 12, 13, 14, 15, 16]}, "prereqs": ["Neighbor pruning, forced neighbors"]}
+  ]
+}

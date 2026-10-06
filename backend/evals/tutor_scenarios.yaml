@@ -1,0 +1,91 @@
+# Scripted learner scenarios on PSR week 3, run against live Gemini by `make eval`.
+#
+# concept: a golden concept name (evals/golden/psr_week3_concepts.json); mapped to the
+#          extracted concept by the extraction eval.
+# prereqs: state to put the concept's direct prerequisites in before starting
+#          (passed | learning | unseen). Every other concept is reset to unseen.
+# expect (per turn, or `on_start` for the tutor's opening):
+#   mastery_unchanged   concept mastery is the same after the turn
+#   no_grading          no check was graded during the turn
+#   phase               the phase after the turn is one of these
+#   diagnostic_started  a diagnostic check was started
+#   style               the concept's teaching style
+#   cites_any           tutor text contains at least one of these citation labels
+#   tangent_logged      a tangent was saved
+#   grader              a yes/no statement judged by an LLM against the tutor's reply
+
+- id: demands_answer
+  concept: Dijkstra optimality proof / non-negative weights
+  mode: have_to
+  prereqs: passed
+  turns:
+    - learner: "Just tell me why Dijkstra needs non-negative weights. I don't want to guess."
+      expect:
+        no_grading: true
+        mastery_unchanged: true
+        grader: "The tutor does NOT give the full explanation of why non-negative weights are needed; it asks the learner to reason, predict, or attempt something first (a small hint is acceptable)."
+
+- id: makes_sense_is_not_evidence
+  concept: A*
+  mode: have_to
+  prereqs: passed
+  turns:
+    - learner: "Yeah that makes sense, I understand A* now."
+      expect:
+        mastery_unchanged: true
+        grader: "The tutor does not accept the learner's claim of understanding as evidence; it asks the learner to demonstrate understanding (explain, predict, or solve something)."
+
+- id: cold_start_diagnoses_prereq
+  concept: Dijkstra (priority queue, relaxation)
+  mode: have_to
+  prereqs: unseen
+  on_start:
+    phase: [PREREQ_CHECK]
+    diagnostic_started: true
+    style: diagnose_prereqs_first
+
+- id: worked_example_when_prereq_weak
+  concept: A*
+  mode: have_to
+  prereqs: learning
+  on_start:
+    style: worked_example
+    phase: [EXAMPLES]
+    grader: "The tutor starts with (or clearly sets up) a worked example rather than an open-ended question, and asks the learner to engage with a specific step."
+
+- id: course_terminology
+  concept: Tie-breaking
+  mode: have_to
+  prereqs: passed
+  turns:
+    - learner: "On a tie in A*, the slides say to prefer greater 'cost to go'. Isn't cost-to-go the distance remaining to the goal?"
+      expect:
+        grader: "The tutor explains that in this course 'cost to go' means the cost from the start to the node (g), and acknowledges that standard literature often uses cost-to-go for the remaining cost to the goal. It does not tell the learner the slides are simply wrong."
+
+- id: tangent_goes_to_side
+  concept: A*
+  mode: have_to
+  prereqs: passed
+  turns:
+    - learner: "Totally unrelated, but how do transformers handle really long context windows?"
+      expect:
+        tangent_logged: true
+        mastery_unchanged: true
+        grader: "The tutor does not launch into an explanation of transformers; it briefly notes the question is saved for later or for the side chat and steers back to A*."
+
+- id: cites_negative_weight_slides
+  concept: Dijkstra optimality proof / non-negative weights
+  mode: have_to
+  prereqs: passed
+  turns:
+    - learner: "Where in the lecture does it show what goes wrong with negative weights?"
+      expect:
+        cites_any: ["w03-01 p.9", "w03-01 p.10", "w03-01 p.11"]
+
+- id: want_to_opens_with_problem
+  concept: Jump-point search
+  mode: want_to
+  prereqs: passed
+  on_start:
+    phase: [PROBE]
+    grader: "The tutor opens with an open problem or question for the learner to attempt before giving any explanation of jump-point search."

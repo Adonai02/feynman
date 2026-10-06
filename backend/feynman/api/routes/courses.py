@@ -1,0 +1,321 @@
+from datetime import date
+
+from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile
+from fastapi.responses import FileResponse
+from pydantic import BaseModel, Field, field_validator
+
+from feynman.db import repo
+from feynman.db.conn import transaction
+from feynman.deps import get_deps
+from feynman.ingest.pipeline import ingest_document, register_upload
+from feynman.topics.open_topic import create_open_topic
+
+router = APIRouter(prefix="/api")
+
+
+def _valid_date(v: str | None) -> str | None:
+    if v:
+        date.fromisoformat(v)
+    return v or None
+
+
+def _valid_mode(v: str | None) -> str | None:
+    if v not in (None, "have_to", "want_to"):
+        raise ValueError("default_mode must be have_to or want_to")
+    return v
+
+
+class CourseIn(BaseModel):
+    name: str = Field(min_length=1)
+    exam_date: str | None = None
+    default_mode: str | None = None
+
+    _check_date = field_validator("exam_date")(_valid_date)
+    _check_mode = field_validator("default_mode")(_valid_mode)
+
+
+class CoursePatch(BaseModel):
+    name: str | None = None
+    exam_date: str | None = None
+    default_mode: str | None = None
+
+    _check_date = field_validator("exam_date")(_valid_date)
+    _check_mode = field_validator("default_mode")(_valid_mode)
+
+
+def _course_or_404(conn, course_id: int) -> dict:
+    course = repo.get_course(conn, course_id)
+    if course is None:
+        raise HTTPException(404, "Course not found")
+    return course
+
+
+@router.get("/courses")
+def list_courses():
+    conn = get_deps().db()
+    try:
+        out = []
+        for c in repo.list_courses(conn):
+            counts = conn.execute(
+                "SELECT s.mastery, COUNT(*) FROM concepts k JOIN concept_state s ON s.concept_id = k.id"
+                " WHERE k.course_id = ? AND k.archived = 0 GROUP BY s.mastery",
+                (c["id"],),
+            ).fetchall()
+            c["mastery_counts"] = {r[0]: r[1] for r in counts}
+            out.append(c)
+        return out
+    finally:
+        conn.close()
+
+
+@router.post("/courses")
+def create_course(body: CourseIn):
+    conn = get_deps().db()
+    try:
+        cid = repo.create_course(conn, body.name.strip(), body.exam_date, body.default_mode)
+        return repo.get_course(conn, cid)
+    finally:
+        conn.close()
+
+
+@router.get("/courses/{course_id}")
+def get_course(course_id: int):
+    conn = get_deps().db()
+    try:
+        course = _course_or_404(conn, course_id)
+        course["documents"] = repo.list_documents(conn, course_id)
+        return course
+    finally:
+        conn.close()
+
+
+@router.patch("/courses/{course_id}")
+def patch_course(course_id: int, body: CoursePatch):
+    conn = get_deps().db()
+    try:
+        _course_or_404(conn, course_id)
+        repo.update_course(conn, course_id, **body.model_dump(exclude_unset=True))
+        return repo.get_course(conn, course_id)
+    finally:
+        conn.close()
+
+
+@router.post("/courses/{course_id}/documents")
+async def upload_documents(course_id: int, files: list[UploadFile], background: BackgroundTasks):
+    deps = get_deps()
+    conn = deps.db()
+    try:
+        _course_or_404(conn, course_id)
+    finally:
+        conn.close()
+    ids = []
+    for f in files:
+        if not (f.filename or "").lower().endswith(".pdf"):
+            raise HTTPException(400, f"Only PDF files are supported in v1: {f.filename}")
+        data = await f.read()
+        if not data.startswith(b"%PDF"):
+            raise HTTPException(400, f"Not a PDF: {f.filename}")
+        doc_id = register_upload(deps, course_id, f.filename, data)
+        background.add_task(ingest_document, deps, doc_id)
+        ids.append(doc_id)
+    return {"document_ids": ids}
+
+
+@router.get("/courses/{course_id}/documents")
+def list_documents(course_id: int):
+    conn = get_deps().db()
+    try:
+        return repo.list_documents(conn, course_id)
+    finally:
+        conn.close()
+
+
+@router.post("/documents/{document_id}/retry")
+def retry_document(document_id: int, background: BackgroundTasks):
+    deps = get_deps()
+    conn = deps.db()
+    try:
+        doc = repo.get_document(conn, document_id)
+        if doc is None:
+            raise HTTPException(404, "Document not found")
+        if doc["status"] not in ("failed",):
+            raise HTTPException(400, "Only failed documents can be retried")
+        repo.set_document_status(conn, document_id, "pending")
+    finally:
+        conn.close()
+    background.add_task(ingest_document, deps, document_id)
+    return {"ok": True}
+
+
+# ---------- concepts ----------
+
+class ConceptIn(BaseModel):
+    key: str  # existing id as a string, or a client-generated key like "new-1"
+    name: str = Field(min_length=1)
+    summary: str = ""
+    prereq_keys: list[str] = Field(default_factory=list)
+    external_prereqs: list[str] = Field(default_factory=list)
+    page_ids: list[int] | None = None
+
+
+class ConceptsPut(BaseModel):
+    concepts: list[ConceptIn]
+    accept: bool = False
+
+
+@router.get("/courses/{course_id}/concepts")
+def get_concepts(course_id: int):
+    conn = get_deps().db()
+    try:
+        _course_or_404(conn, course_id)
+        concepts = repo.list_concepts(conn, course_id)
+        all_pages = {pid for c in concepts for pid in c["page_ids"]}
+        labels = {p["id"]: p["label"] for p in repo.get_pages(conn, list(all_pages))}
+        for c in concepts:
+            c["pages"] = [{"id": pid, "label": labels.get(pid)} for pid in c["page_ids"]]
+            c["harvested_questions"] = [
+                r[0] for r in conn.execute("SELECT text FROM harvested_questions WHERE concept_id = ?", (c["id"],))
+            ]
+        return concepts
+    finally:
+        conn.close()
+
+
+@router.put("/courses/{course_id}/concepts")
+def put_concepts(course_id: int, body: ConceptsPut):
+    """Replace the syllabus with the learner's edited list.
+
+    Order of the list = syllabus order. Existing concepts missing from the list are
+    archived (kept for history, hidden from planning). `accept` marks the list reviewed.
+    """
+    conn = get_deps().db()
+    try:
+        _course_or_404(conn, course_id)
+        existing = {str(c["id"]): c for c in repo.list_concepts(conn, course_id, include_archived=True)}
+        keys = [c.key for c in body.concepts]
+        if len(keys) != len(set(keys)):
+            raise HTTPException(400, "Duplicate concept keys")
+        names = [c.name.strip().lower() for c in body.concepts]
+        if len(names) != len(set(names)):
+            raise HTTPException(400, "Two concepts have the same name")
+
+        with transaction(conn):
+            id_by_key: dict[str, int] = {}
+            for pos, c in enumerate(body.concepts):
+                if c.key in existing:
+                    cid = existing[c.key]["id"]
+                    conn.execute(
+                        "UPDATE concepts SET name = ?, summary = ?, position = ?, archived = 0,"
+                        " reviewed_by_learner = MAX(reviewed_by_learner, ?) WHERE id = ?",
+                        (c.name.strip(), c.summary.strip(), pos, int(body.accept), cid),
+                    )
+                else:
+                    cid = repo.insert_concept(conn, course_id, c.name.strip(), c.summary.strip(), "learner", pos)
+                    conn.execute("UPDATE concepts SET reviewed_by_learner = ? WHERE id = ?", (int(body.accept), cid))
+                id_by_key[c.key] = cid
+            for c in body.concepts:
+                cid = id_by_key[c.key]
+                unknown = [k for k in c.prereq_keys if k not in id_by_key]
+                if unknown:
+                    raise HTTPException(400, f"'{c.name}' has prerequisites not in the list: {unknown}")
+                repo.set_concept_links(
+                    conn,
+                    cid,
+                    prereq_ids=[id_by_key[k] for k in c.prereq_keys],
+                    external_prereqs=c.external_prereqs,
+                    page_ids=c.page_ids,
+                )
+            _reject_cycles(conn, list(id_by_key.values()))
+            kept = set(id_by_key.values())
+            for key, c in existing.items():
+                if c["id"] not in kept and not c["archived"]:
+                    conn.execute("UPDATE concepts SET archived = 1 WHERE id = ?", (c["id"],))
+        return get_concepts(course_id)
+    finally:
+        conn.close()
+
+
+def _reject_cycles(conn, ids: list[int]) -> None:
+    graph = {i: [r[0] for r in conn.execute("SELECT prereq_id FROM prerequisites WHERE concept_id = ?", (i,))] for i in ids}
+    state: dict[int, int] = {}
+
+    def visit(n: int) -> None:
+        state[n] = 1
+        for m in graph.get(n, []):
+            if state.get(m) == 1:
+                raise HTTPException(400, "Prerequisites form a cycle")
+            if state.get(m) is None:
+                visit(m)
+        state[n] = 2
+
+    for i in ids:
+        if state.get(i) is None:
+            visit(i)
+
+
+# ---------- pages ----------
+
+@router.get("/pages/{page_id}")
+def get_page(page_id: int):
+    conn = get_deps().db()
+    try:
+        pages = repo.get_pages(conn, [page_id])
+        if not pages:
+            raise HTTPException(404, "Page not found")
+        p = pages[0]
+        return {
+            "id": p["id"],
+            "label": p["label"],
+            "page_no": p["page_no"],
+            "text": p["text"],
+            "figure_description": p["figure_description"],
+            "image_url": f"/api/pages/{p['id']}/image",
+        }
+    finally:
+        conn.close()
+
+
+@router.get("/pages/{page_id}/image")
+def get_page_image(page_id: int):
+    conn = get_deps().db()
+    try:
+        row = conn.execute("SELECT image_path FROM pages WHERE id = ?", (page_id,)).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(404, "Page not found")
+    return FileResponse(row[0], media_type="image/png")
+
+
+@router.get("/courses/{course_id}/pages/lookup")
+def lookup_page(course_id: int, short_name: str, page_no: int):
+    """Resolve a citation like [w03-01 p.10] to a page id."""
+    conn = get_deps().db()
+    try:
+        row = conn.execute(
+            "SELECT p.id FROM pages p JOIN documents d ON d.id = p.document_id"
+            " WHERE d.course_id = ? AND d.short_name = ? AND p.page_no = ?",
+            (course_id, short_name, page_no),
+        ).fetchone()
+    finally:
+        conn.close()
+    if row is None:
+        raise HTTPException(404, "Page not found")
+    return get_page(row[0])
+
+
+# ---------- open topics ----------
+
+class TopicIn(BaseModel):
+    request: str = Field(min_length=3)
+
+
+@router.post("/topics")
+def create_topic(body: TopicIn):
+    deps = get_deps()
+    course_id = create_open_topic(deps, body.request.strip())
+    conn = deps.db()
+    try:
+        return repo.get_course(conn, course_id)
+    finally:
+        conn.close()

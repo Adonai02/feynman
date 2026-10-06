@@ -1,0 +1,185 @@
+from feynman.checks.generate import CheckQuestion, Rubric
+from feynman.checks.judge import JudgeVerdict
+from feynman.db import repo
+from feynman.session.outer import SessionRunner
+
+from .conftest import make_concept, make_course
+
+RUBRIC = Rubric(key_ideas=["idea 1", "idea 2"], misconceptions=["wrong belief"])
+
+
+def verdict(score, failure_type=None):
+    return JudgeVerdict(
+        score=score,
+        rubric_hits=["idea 1"] if score > 0.5 else [],
+        failure_type=failure_type,
+        error_description=None if failure_type is None else "mixed up g and h",
+        feedback_for_tutor="feedback",
+    )
+
+
+def events_of(gen):
+    return list(gen)
+
+
+def types(events):
+    return [e["type"] for e in events]
+
+
+def setup_course(conn, exam_date="2026-12-01"):
+    course = make_course(conn, exam_date=exam_date)
+    bfs = make_concept(conn, course, "BFS")
+    dij = make_concept(conn, course, "Dijkstra", prereqs=[bfs])
+    return course, bfs, dij
+
+
+def start_session(deps, course, concept_ids, mode="have_to"):
+    runner = SessionRunner(deps)
+    sid = runner.create(course, {"mode": mode, "items": []})
+    return runner, sid
+
+
+def test_full_concept_run_enforces_rules(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+
+    # --- PREREQ_CHECK: BFS is unseen, so the run starts with a diagnostic.
+    f.queue("tutor", calls=[("start_check", {"kind": "diagnostic", "prereq_id": bfs})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="What order does BFS visit vertices in?"))
+    f.queue("tutor", text="Quick background check: What order does BFS visit vertices in?")
+    ev = events_of(runner.start(sid, [dij], "have_to"))
+    assert ev[0]["type"] == "concept_started" and ev[0]["phase"] == "PREREQ_CHECK"
+    assert "check_started" in types(ev)
+    assert ev[-1]["type"] == "awaiting_learner"
+
+    # Learner answers; the diagnostic passes and BFS becomes passed_once.
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.9))
+    f.queue("tutor", calls=[("advance_phase", {"to": "PROBE", "reason": "prereqs ok"})])
+    f.queue("tutor", text="Predict: what happens if an edge has a negative weight?")
+    ev = events_of(runner.send(sid, "In order of distance from the start, layer by layer."))
+    judge_prompt = f.requests[-3]["messages"][0].text
+    assert "In order of distance from the start, layer by layer." in judge_prompt  # graded verbatim
+    assert repo.get_state(conn, bfs)["mastery"] == "passed_once"
+    assert {"type": "phase", "phase": "PROBE", "reason": "prereqs ok"} in ev
+
+    # "Makes sense" changes nothing; illegal jump to FORMAL is refused by code.
+    f.queue("tutor", calls=[("advance_phase", {"to": "FORMAL", "reason": "learner gets it"})])
+    f.queue("tutor", text="Show me: explain why in your own words.")
+    events_of(runner.send(sid, "that makes sense, I understand"))
+    tool_reply = f.requests[-1]["messages"][-1].parts[0].function_response.response
+    assert tool_reply["ok"] is False and "Cannot go from PROBE to FORMAL" in tool_reply["error"]
+    assert repo.get_state(conn, dij)["mastery"] == "unseen"
+
+    # Walk to CHECK and fail twice -> DIAGNOSE, concept becomes learning.
+    f.queue("tutor", calls=[("advance_phase", {"to": "EXPLAIN", "reason": "r"})])
+    f.queue("tutor", calls=[("advance_phase", {"to": "EXAMPLES", "reason": "r"})])
+    f.queue("tutor", calls=[("advance_phase", {"to": "CHECK", "reason": "r"})])
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="Why does Dijkstra need non-negative weights?"))
+    f.queue("tutor", text="Why does Dijkstra need non-negative weights?")
+    events_of(runner.send(sid, "ok go on"))
+    assert runner.tutor_state(sid)["phase"] == "CHECK"
+
+    # Leaving CHECK with an open question is refused.
+    f.queue("tutor", calls=[("advance_phase", {"to": "FORMAL", "reason": "skip"})])
+    f.queue("tutor", text="Please answer the question first.")
+    events_of(runner.send(sid, "can we skip this?"))
+    assert "still open" in f.requests[-1]["messages"][-1].parts[0].function_response.response["error"]
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.2, "wrong_model"))
+    f.queue("tutor", text="Not quite. Hint: think about what extraction assumes. Try again.")
+    ev = events_of(runner.send(sid, "because it is faster"))
+    result = next(e for e in ev if e["type"] == "check_result")
+    assert result["final"] is False and result["mastery"] is None
+    assert repo.get_state(conn, dij)["mastery"] == "unseen"  # attempt 1 is not a resolution
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.3, "wrong_model"))
+    f.queue("tutor", text="Here is a worked example... explain step 1 to me.")
+    ev = events_of(runner.send(sid, "because negative numbers are bad"))
+    result = next(e for e in ev if e["type"] == "check_result")
+    assert result["final"] is True and result["mastery"] == "learning"
+    assert {"type": "phase", "phase": "DIAGNOSE", "reason": "check failed twice"} in ev
+    assert runner.tutor_state(sid)["phase"] == "DIAGNOSE"
+    # The second judge call only saw the second answer.
+    assert "because it is faster" not in f.requests[-3]["messages"][0].text
+    log = conn.execute("SELECT failure_type, response, resolved FROM router_log WHERE concept_id = ?", (dij,)).fetchall()
+    assert [tuple(r) for r in log] == [("wrong_model", "alternative_explanation", 0), ("wrong_model", "alternative_explanation", None)]
+
+    # New check passes -> passed_once; router log resolved; DONE refused until FORMAL.
+    f.queue("tutor", calls=[("advance_phase", {"to": "CHECK", "reason": "retry"})])
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("check_item", parsed=CheckQuestion(question="What breaks in the proof with a negative edge?"))
+    f.queue("tutor", text="What breaks in the proof with a negative edge?")
+    events_of(runner.send(sid, "step 1 extracts the min vertex"))
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.85))
+    f.queue("tutor", calls=[("advance_phase", {"to": "DONE", "reason": "passed"})])
+    f.queue("tutor", calls=[("advance_phase", {"to": "FORMAL", "reason": "required"})])
+    f.queue("tutor", text="Now the formal proof sketch...")
+    events_of(runner.send(sid, "a closed vertex could later get a cheaper path through the negative edge"))
+    assert "FORMAL" in f.requests[-2]["messages"][-1].parts[0].function_response.response.get("error", "")
+    assert repo.get_state(conn, dij)["mastery"] == "passed_once"
+    assert conn.execute(
+        "SELECT resolved FROM router_log WHERE concept_id = ? ORDER BY id DESC LIMIT 1", (dij,)
+    ).fetchone()[0] == 1
+
+    f.queue("tutor", calls=[("advance_phase", {"to": "DONE", "reason": "formal done"})])
+    f.queue("tutor", text="Great work today.")
+    ev = events_of(runner.send(sid, "the induction hypothesis fails"))
+    assert types(ev)[-2:] == ["concept_done", "session_done"]
+    assert ev[-2]["mastery"] == "passed_once"
+    assert repo.get_session(conn, sid)["ended_at"] is not None
+    assert f.pending("tutor") == 0
+
+
+def test_worked_example_entry_when_prereq_is_learning(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'learning' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    fake_llm.queue("tutor", text="Let's walk through a worked example together.")
+    ev = events_of(runner.start(sid, [dij], "have_to"))
+    assert ev[0]["style"] == "worked_example" and ev[0]["phase"] == "EXAMPLES"
+
+
+def test_submit_without_answer_is_refused(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+    f.queue("tutor", calls=[("advance_phase", {"to": "EXPLAIN", "reason": "r"})])
+    f.queue("tutor", calls=[("advance_phase", {"to": "EXAMPLES", "reason": "r"})])
+    f.queue("tutor", calls=[("advance_phase", {"to": "CHECK", "reason": "r"})])
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"}), ("submit_answer_for_grading", {})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="Q?"))
+    f.queue("tutor", text="Q?")
+    ev = events_of(runner.start(sid, [dij], "have_to"))
+    assert ev[0]["style"] == "socratic"
+    responses = [p.function_response.response for p in f.requests[-1]["messages"][-1].parts]
+    assert responses[1] == {"error": "The learner has not answered yet. Wait for their reply."}
+    assert f.pending("judge") == 0 and not any(r["purpose"] == "judge" for r in f.requests)
+
+
+def test_llm_failure_is_retryable(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    fake_llm.queue("tutor", text="Predict something.")
+    events_of(runner.start(sid, [dij], "have_to"))
+    # No scripted reply -> the FakeLLM raises -> error event, then retry works.
+    ev = events_of(runner.send(sid, "my guess"))
+    assert ev[-1]["type"] == "error" and ev[-1]["retryable"]
+    assert runner.tutor_state(sid)["can_retry"]
+    fake_llm.queue("tutor", text="Interesting guess. Why?")
+    ev = events_of(runner.retry(sid))
+    assert [e["type"] for e in ev] == ["message", "awaiting_learner"]

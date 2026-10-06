@@ -1,0 +1,254 @@
+import json
+
+import pymupdf
+import pytest
+from fastapi.testclient import TestClient
+
+from feynman.api.main import app
+from feynman.checks.generate import CheckQuestion, Rubric
+from feynman.checks.judge import JudgeVerdict
+from feynman.ingest.extract import DeckExtraction, ExtractedConcept, ExtractedQuestion, MergeItem, MergeResult
+from feynman.llm.types import LLMResponse, Message, Source
+from feynman.topics.open_topic import DraftConcept, TopicDraft
+
+
+@pytest.fixture
+def client(deps):
+    with TestClient(app) as c:
+        yield c
+
+
+def make_pdf(pages: list[str], with_figure_on: int | None = None) -> bytes:
+    doc = pymupdf.open()
+    for i, text in enumerate(pages):
+        page = doc.new_page()
+        page.insert_text((72, 72), text.split("\n")[0], fontsize=20)
+        y = 110
+        for line in text.split("\n")[1:]:
+            page.insert_text((72, y), line, fontsize=12)
+            y += 18
+        if with_figure_on == i:
+            for k in range(12):
+                page.draw_circle((150 + 30 * k, 400), 10)
+    data = doc.tobytes()
+    doc.close()
+    return data
+
+
+def sse_events(resp) -> list[dict]:
+    return [json.loads(line[6:]) for line in resp.text.splitlines() if line.startswith("data: ")]
+
+
+def describe_handler(request):
+    return LLMResponse(message=Message.model_text("Twelve circles in a row representing graph vertices."))
+
+
+def test_ingest_edit_study_flow(client, fake_llm, conn):
+    f = fake_llm
+    course = client.post("/api/courses", json={"name": "PSR", "exam_date": "2026-12-01"}).json()
+    assert course["default_mode"] == "have_to"
+
+    pdf = make_pdf(
+        [
+            "Search-Based Planning\nJoydeep Biswas",
+            "Breadth-First Search\nEdges all have the same cost\nVertices explored in order of distance from start",
+            "Dijkstra's Algorithm\nPriority queue on cost\nWhy is it important to have\nnon-negative weights for edges?",
+        ],
+        with_figure_on=2,
+    )
+    f.handle("describe", describe_handler)
+    f.queue(
+        "extract",
+        parsed=DeckExtraction(
+            concepts=[
+                ExtractedConcept(name="BFS", summary="Uniform-cost exploration.", pages=[2]),
+                ExtractedConcept(
+                    name="Dijkstra", summary="Priority by cost.", pages=[3], prereqs=["BFS"], external_prereqs=["Priority queues"]
+                ),
+            ],
+            questions=[ExtractedQuestion(page=3, question="Why non-negative?", concept="Dijkstra")],
+        ),
+    )
+    r = client.post(
+        f"/api/courses/{course['id']}/documents", files=[("files", ("w03-01 Search.pdf", pdf, "application/pdf"))]
+    )
+    assert r.status_code == 200, r.text
+    docs = client.get(f"/api/courses/{course['id']}/documents").json()
+    assert docs[0]["status"] == "ready", docs
+    assert docs[0]["short_name"] == "w03-01" and docs[0]["page_count"] == 3
+
+    concepts = client.get(f"/api/courses/{course['id']}/concepts").json()
+    assert [c["name"] for c in concepts] == ["BFS", "Dijkstra"]
+    dij = concepts[1]
+    assert dij["pages"][0]["label"] == "[w03-01 p.3]"
+    assert dij["external_prereqs"] == ["Priority queues"]
+    assert dij["harvested_questions"] == ["Why is it important to have non-negative weights for edges?"]
+
+    page = client.get(f"/api/pages/{dij['pages'][0]['id']}").json()
+    assert page["figure_description"].startswith("Twelve circles")
+    assert client.get(page["image_url"]).headers["content-type"] == "image/png"
+    hit = client.get(f"/api/courses/{course['id']}/pages/lookup", params={"short_name": "w03-01", "page_no": 2})
+    assert hit.json()["page_no"] == 2
+
+    # Learner edits: rename, add a concept, drop the external prereq, accept.
+    bfs = concepts[0]
+    body = {
+        "accept": True,
+        "concepts": [
+            {"key": str(bfs["id"]), "name": "Breadth-first search", "summary": bfs["summary"]},
+            {"key": "new-1", "name": "Relaxation", "summary": "Edit only if better.", "prereq_keys": [str(bfs["id"])]},
+            {"key": str(dij["id"]), "name": "Dijkstra", "summary": dij["summary"], "prereq_keys": ["new-1"]},
+        ],
+    }
+    edited = client.put(f"/api/courses/{course['id']}/concepts", json=body).json()
+    assert [c["name"] for c in edited] == ["Breadth-first search", "Relaxation", "Dijkstra"]
+    assert all(c["reviewed_by_learner"] for c in edited)
+    cyc = dict(body)
+    cyc["concepts"] = [dict(body["concepts"][0], prereq_keys=[str(dij["id"])]), *body["concepts"][1:]]
+    assert client.put(f"/api/courses/{course['id']}/concepts", json=cyc).status_code == 400
+
+    # Plan and study one concept with all prerequisites already passed.
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id != ?", (dij["id"],))
+    conn.commit()
+    planned = client.post(f"/api/courses/{course['id']}/sessions", json={"minutes": 30}).json()
+    assert dij["id"] in [i["concept_id"] for i in planned["proposal"]["items"]]
+    sid = planned["session_id"]
+
+    f.queue("tutor", text="Before I explain: predict what Dijkstra does with a negative edge.")
+    r = client.post(f"/api/sessions/{sid}/start", json={"concept_ids": [dij["id"]], "mode": "have_to"})
+    ev = sse_events(r)
+    assert [e["type"] for e in ev] == ["concept_started", "message", "awaiting_learner", "end"]
+    assert ev[0]["style"] == "socratic"
+
+    # Starting twice is a 400, not a broken stream.
+    assert client.post(f"/api/sessions/{sid}/start", json={"concept_ids": [dij["id"]], "mode": "have_to"}).status_code == 400
+
+    # Side chat answers without touching the lesson or mastery.
+    f.queue("sidechat", calls=[("search_course", {"query": "breadth first search"})])
+    f.queue("sidechat", text="BFS explores layer by layer [w03-01 p.2].")
+    ev = sse_events(client.post(f"/api/sessions/{sid}/sidechat", json={"text": "remind me what BFS does?"}))
+    assert ev[-2]["text"].startswith("BFS explores")
+    tool_reply = f.requests[-1]["messages"][-1].parts[0].function_response.response
+    assert tool_reply["results"][0]["cite_as"] == "[w03-01 p.2]"
+    assert "start_check" not in f.requests[-1]["tools"] and "submit_answer_for_grading" not in f.requests[-1]["tools"]
+    session = client.get(f"/api/sessions/{sid}").json()
+    assert session["tutor"]["phase"] == "PROBE" and session["tutor"]["awaiting_learner"]
+
+    # Jump to a check and pass it; then override the grade.
+    for to in ("EXPLAIN", "EXAMPLES", "CHECK"):
+        f.queue("tutor", calls=[("advance_phase", {"to": to, "reason": "r"})])
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("rubric", parsed=Rubric(key_ideas=["closed vertices are final"], misconceptions=[]))
+    f.queue("check_item", parsed=CheckQuestion(question="Why must weights be non-negative?"))
+    f.queue("tutor", text="Why must weights be non-negative?")
+    sse_events(client.post(f"/api/sessions/{sid}/messages", json={"text": "it would loop forever"}))
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=JudgeVerdict(score=0.8, feedback_for_tutor="good"))
+    f.queue("tutor", text="Correct. Now the formal argument...")
+    ev = sse_events(
+        client.post(f"/api/sessions/{sid}/messages", json={"text": "a closed vertex could get cheaper later"})
+    )
+    result = next(e for e in ev if e["type"] == "check_result")
+    assert result["passed"] and result["mastery"] == "passed_once"
+
+    o = client.post(f"/api/checks/{result['check_id']}/override", json={"passed": False, "reason": "I guessed"})
+    assert o.json()["mastery"] == "learning"
+
+    prog = client.get(f"/api/courses/{course['id']}/progress").json()
+    assert next(c for c in prog["concepts"] if c["id"] == dij["id"])["mastery"] == "learning"
+
+    # Events persisted for reload.
+    session = client.get(f"/api/sessions/{sid}").json()
+    channels = {e["channel"] for e in session["events"]}
+    assert channels == {"main", "side"}
+
+    assert client.post(f"/api/sessions/{sid}/end").json()["ended_at"]
+    assert client.post(f"/api/sessions/{sid}/messages", json={"text": "hello"}).status_code == 400
+
+
+def test_second_deck_merges_into_existing_concepts(client, fake_llm):
+    f = fake_llm
+    course = client.post("/api/courses", json={"name": "PSR"}).json()
+    f.handle("describe", lambda r: LLMResponse(message=Message.model_text("NO_FIGURE")))
+    f.queue("extract", parsed=DeckExtraction(concepts=[ExtractedConcept(name="A*", summary="g+h", pages=[2])]))
+    pdf1 = make_pdf(["Title", "A* search\npriority = cost + heuristic\nmore text to make this page long enough " * 3])
+    client.post(f"/api/courses/{course['id']}/documents", files=[("files", ("w03-01 a.pdf", pdf1, "application/pdf"))])
+    a_star = client.get(f"/api/courses/{course['id']}/concepts").json()[0]
+
+    f.queue(
+        "extract",
+        parsed=DeckExtraction(
+            concepts=[
+                ExtractedConcept(name="A* search", summary="same", pages=[1]),
+                ExtractedConcept(name="Tie-breaking", summary="prefer larger g", pages=[2], prereqs=["A* search"]),
+            ]
+        ),
+    )
+    f.queue(
+        "merge",
+        parsed=MergeResult(
+            items=[
+                MergeItem(new_name="A* search", same_as_id=a_star["id"]),
+                MergeItem(new_name="Tie-breaking", same_as_id=None),
+            ]
+        ),
+    )
+    pdf2 = make_pdf(["A* recap\n" + "recap text " * 20, "Tie-Breaking\n" + "prefer the larger cost so far " * 8])
+    client.post(f"/api/courses/{course['id']}/documents", files=[("files", ("w03-02 b.pdf", pdf2, "application/pdf"))])
+    concepts = client.get(f"/api/courses/{course['id']}/concepts").json()
+    assert [c["name"] for c in concepts] == ["A*", "Tie-breaking"]
+    assert sorted(p["label"] for p in concepts[0]["pages"]) == ["[w03-01 p.2]", "[w03-02 p.1]"]
+    assert concepts[1]["prereq_ids"] == [a_star["id"]]
+
+
+def test_failed_ingestion_is_reported_and_retryable(client, fake_llm):
+    course = client.post("/api/courses", json={"name": "PSR"}).json()
+    fake_llm.handle("describe", lambda r: LLMResponse(message=Message.model_text("NO_FIGURE")))
+    # No extract response scripted -> extraction fails.
+    pdf = make_pdf(["Title only"])
+    client.post(f"/api/courses/{course['id']}/documents", files=[("files", ("x.pdf", pdf, "application/pdf"))])
+    doc = client.get(f"/api/courses/{course['id']}/documents").json()[0]
+    assert doc["status"] == "failed" and "no scripted response" in doc["error"]
+    fake_llm.queue("extract", parsed=DeckExtraction(concepts=[ExtractedConcept(name="X", summary="x", pages=[1])]))
+    assert client.post(f"/api/documents/{doc['id']}/retry").status_code == 200
+    assert client.get(f"/api/courses/{course['id']}/documents").json()[0]["status"] == "ready"
+
+
+def test_rejects_non_pdf(client):
+    course = client.post("/api/courses", json={"name": "PSR"}).json()
+    r = client.post(f"/api/courses/{course['id']}/documents", files=[("files", ("x.pdf", b"hello", "application/pdf"))])
+    assert r.status_code == 400
+
+
+def test_open_topic_creates_editable_concepts(client, fake_llm):
+    fake_llm.queue(
+        "search_web",
+        text="Start with wave-particle duality, then the wavefunction...",
+        sources=[Source(url="https://example.edu/qm", title="QM notes")],
+    )
+    fake_llm.queue(
+        "topic_draft",
+        parsed=TopicDraft(
+            title="Quantum mechanics basics",
+            concepts=[
+                DraftConcept(name="Wave-particle duality", summary="...", source_urls=["https://example.edu/qm"]),
+                DraftConcept(name="Wavefunction", summary="...", prereqs=["Wave-particle duality"]),
+            ],
+        ),
+    )
+    course = client.post("/api/topics", json={"request": "explain quantum mechanics to me"}).json()
+    assert course["default_mode"] == "want_to" and not course["has_materials"]
+    concepts = client.get(f"/api/courses/{course['id']}/concepts").json()
+    assert [c["name"] for c in concepts] == ["Wave-particle duality", "Wavefunction"]
+    assert concepts[0]["sources"][0]["url"] == "https://example.edu/qm"
+    assert concepts[1]["prereq_ids"] == [concepts[0]["id"]]
+    assert not any(c["reviewed_by_learner"] for c in concepts)
+
+
+def test_course_validation(client):
+    assert client.post("/api/courses", json={"name": "X", "exam_date": "not-a-date"}).status_code == 422
+    assert client.post("/api/courses", json={"name": "X", "default_mode": "maybe"}).status_code == 422
+    c = client.post("/api/courses", json={"name": "X"}).json()
+    assert c["default_mode"] == "want_to"
+    assert client.patch(f"/api/courses/{c['id']}", json={"exam_date": "2026-12-01"}).json()["exam_date"] == "2026-12-01"

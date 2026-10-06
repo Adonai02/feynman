@@ -1,0 +1,209 @@
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from feynman.api.sse import sse_response
+from feynman.db import repo
+from feynman.db.conn import transaction
+from feynman.deps import get_deps
+from feynman.learner.mastery import MasteryError, apply_override
+from feynman.session.outer import SessionError, SessionRunner
+from feynman.session.planner import propose_plan
+from feynman.sidechat.chat import side_chat
+
+router = APIRouter(prefix="/api")
+
+_runner: SessionRunner | None = None
+
+
+def runner() -> SessionRunner:
+    global _runner
+    deps = get_deps()
+    if _runner is None or _runner.deps is not deps:
+        _runner = SessionRunner(deps)
+    return _runner
+
+
+class PlanIn(BaseModel):
+    minutes: int | None = Field(default=None, ge=5, le=240)
+
+
+class StartIn(BaseModel):
+    concept_ids: list[int] = Field(min_length=1)
+    mode: str
+
+
+class TextIn(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+
+
+class OverrideIn(BaseModel):
+    passed: bool
+    reason: str = Field(min_length=1)
+
+
+class TangentPatch(BaseModel):
+    status: str
+
+
+@router.post("/courses/{course_id}/sessions")
+def plan_session(course_id: int, body: PlanIn):
+    deps = get_deps()
+    conn = deps.db()
+    try:
+        if repo.get_course(conn, course_id) is None:
+            raise HTTPException(404, "Course not found")
+        proposal = propose_plan(conn, deps.settings, course_id, body.minutes)
+    finally:
+        conn.close()
+    session_id = runner().create(course_id, proposal)
+    return {"session_id": session_id, "proposal": proposal}
+
+
+@router.post("/sessions/{session_id}/start")
+def start_session(session_id: int, body: StartIn):
+    return sse_response(runner().start(session_id, body.concept_ids, body.mode))
+
+
+@router.post("/sessions/{session_id}/messages")
+def send_message(session_id: int, body: TextIn):
+    return sse_response(runner().send(session_id, body.text))
+
+
+@router.post("/sessions/{session_id}/retry")
+def retry(session_id: int):
+    return sse_response(runner().retry(session_id))
+
+
+@router.post("/sessions/{session_id}/end")
+def end_session(session_id: int):
+    return runner().end(session_id)
+
+
+@router.post("/sessions/{session_id}/sidechat")
+def sidechat(session_id: int, body: TextIn):
+    return sse_response(side_chat(get_deps(), session_id, body.text))
+
+
+@router.get("/sessions/{session_id}")
+def get_session(session_id: int):
+    conn = get_deps().db()
+    try:
+        session = repo.get_session(conn, session_id)
+        if session is None:
+            raise HTTPException(404, "Session not found")
+        session["events"] = repo.list_events(conn, session_id)
+    finally:
+        conn.close()
+    session["tutor"] = runner().tutor_state(session_id)
+    return session
+
+
+@router.get("/courses/{course_id}/sessions")
+def list_sessions(course_id: int):
+    conn = get_deps().db()
+    try:
+        rows = conn.execute(
+            "SELECT id, mode, chosen_plan_json IS NOT NULL AS started, started_at, ended_at, created_at"
+            " FROM sessions WHERE course_id = ? AND started_at IS NOT NULL ORDER BY id DESC LIMIT 20",
+            (course_id,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@router.post("/checks/{check_id}/override")
+def override(check_id: int, body: OverrideIn):
+    conn = get_deps().db()
+    try:
+        state = apply_override(conn, check_id, body.passed, body.reason)
+        return {"ok": True, "mastery": state["mastery"], "due_at": state["due_at"]}
+    except MasteryError as e:
+        raise HTTPException(400, str(e)) from e
+    finally:
+        conn.close()
+
+
+@router.get("/courses/{course_id}/progress")
+def progress(course_id: int):
+    conn = get_deps().db()
+    try:
+        concepts = repo.list_concepts(conn, course_id)
+        out = []
+        for c in concepts:
+            errors = conn.execute(
+                "SELECT failure_type, description, created_at FROM errors WHERE concept_id = ? ORDER BY id DESC LIMIT 3",
+                (c["id"],),
+            ).fetchall()
+            last = conn.execute(
+                "SELECT id, score, passed, learner_override, created_at FROM checks"
+                " WHERE concept_id = ? AND final = 1 ORDER BY id DESC LIMIT 1",
+                (c["id"],),
+            ).fetchone()
+            out.append(
+                {
+                    "id": c["id"],
+                    "name": c["name"],
+                    "mastery": c["state"]["mastery"],
+                    "due_at": c["state"]["due_at"],
+                    "last_review_at": c["state"]["last_review_at"],
+                    "recent_errors": [dict(e) for e in errors],
+                    "last_check": dict(last) if last else None,
+                }
+            )
+        router_stats = conn.execute(
+            "SELECT r.failure_type, r.response, COUNT(*) AS n, SUM(r.resolved) AS resolved"
+            " FROM router_log r JOIN concepts k ON k.id = r.concept_id"
+            " WHERE k.course_id = ? AND r.resolved IS NOT NULL GROUP BY r.failure_type, r.response",
+            (course_id,),
+        ).fetchall()
+        return {"concepts": out, "router": [dict(r) for r in router_stats]}
+    finally:
+        conn.close()
+
+
+@router.get("/courses/{course_id}/tangents")
+def list_tangents(course_id: int):
+    conn = get_deps().db()
+    try:
+        rows = conn.execute(
+            "SELECT * FROM tangents WHERE course_id = ? AND status = 'logged' ORDER BY id DESC", (course_id,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
+
+
+@router.patch("/tangents/{tangent_id}")
+def patch_tangent(tangent_id: int, body: TangentPatch):
+    if body.status not in ("promoted", "dismissed"):
+        raise HTTPException(400, "status must be promoted or dismissed")
+    conn = get_deps().db()
+    try:
+        t = conn.execute("SELECT * FROM tangents WHERE id = ?", (tangent_id,)).fetchone()
+        if t is None:
+            raise HTTPException(404, "Tangent not found")
+        with transaction(conn):
+            concept_id = None
+            if body.status == "promoted":
+                concept_id = repo.insert_concept(conn, t["course_id"], t["text"][:120], t["text"], "learner")
+            conn.execute(
+                "UPDATE tangents SET status = ?, concept_id = ? WHERE id = ?", (body.status, concept_id, tangent_id)
+            )
+        return {"ok": True, "concept_id": concept_id}
+    finally:
+        conn.close()
+
+
+@router.get("/usage")
+def usage():
+    conn = get_deps().db()
+    try:
+        rows = conn.execute(
+            "SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,"
+            " SUM(output_tokens) AS output_tokens, SUM(error IS NOT NULL) AS errors"
+            " FROM llm_calls GROUP BY purpose, model ORDER BY calls DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+    finally:
+        conn.close()
