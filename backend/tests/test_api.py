@@ -325,3 +325,14 @@ def test_sim_idea_flows_through_extraction_edits_and_the_html_endpoint(client, f
     assert info["status"] == "ready" and info["sim_id"] == sim_id and info["meta"] == {"title": "t"}
     assert client.get(f"/api/courses/{course['id']}/concepts").json()[0]["sim_status"] == "ready"
 
+
+def test_message_endpoint_accepts_simulation_events_and_rejects_empty(client, fake_llm, conn):
+    course = client.post("/api/courses", json={"name": "PSR"}).json()
+    sid = client.post(f"/api/courses/{course['id']}/sessions", json={}).json()["session_id"]
+    for body in ({}, {"text": "  "}, {"text": "", "sim_events": []}, {"sim_events": [{"name": "x"}] * 51}):
+        assert client.post(f"/api/sessions/{sid}/messages", json=body).status_code == 422, body
+    big = [{"name": "drag", "data": {"blob": "x" * 25000}}]
+    assert client.post(f"/api/sessions/{sid}/messages", json={"sim_events": big}).status_code == 422
+    # Valid bodies get past validation (the session simply has not started).
+    r = client.post(f"/api/sessions/{sid}/messages", json={"sim_events": [{"name": "reset", "data": {}}]})
+    assert r.status_code == 400 and "not started" in r.json()["detail"]

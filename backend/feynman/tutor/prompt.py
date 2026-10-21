@@ -85,6 +85,28 @@ def phase_goal(phase: str, mode: str, state: dict) -> str:
     return "The concept is finished. Wrap up in at most 3 sentences: what they now understand and what remains shaky. No new questions."
 
 
+def sim_status_line(conn: sqlite3.Connection, state: dict, concept: dict) -> str:
+    if state["phase"] not in (phases.EXAMPLES, phases.DIAGNOSE):
+        return ""
+    if state.get("sim_shown_id"):
+        return "Simulation: already shown this lesson. Refer the learner back to it; do not call show_simulation again."
+    status = repo.sim_status(conn, concept["id"], state["session_id"])
+    if state["phase"] == phases.DIAGNOSE:
+        if status == "ready":
+            return "Simulation: available. If this failure is a wrong mental model, show_simulation is the repair."
+        return ""
+    if status == "ready":
+        return (
+            "Simulation: ready. Open the examples with it (call show_simulation), have the learner predict first, "
+            "then follow with a worked and a faded example in text."
+        )
+    if status == "building":
+        return "Simulation: still being built. Start with a text example; call show_simulation later (it waits briefly)."
+    if status == "none" and not concept["sim_idea"]:
+        return "Simulation: none for this concept. Only if the learner asks to see one, call show_simulation with an `idea`."
+    return ""
+
+
 def build_system_prompt(conn: sqlite3.Connection, state: dict) -> str:
     concept = repo.get_concept(conn, state["concept_id"])
     course = repo.get_course(conn, state["course_id"])
@@ -118,6 +140,7 @@ def build_system_prompt(conn: sqlite3.Connection, state: dict) -> str:
         style_rules=STYLE_RULES.get(state["style"], ""),
         phase=state["phase"],
         phase_goal=phase_goal(state["phase"], state["mode"], state),
+        sim_status=sim_status_line(conn, state, concept),
         check_status=check_status,
         router_guidance=guidance,
         tangent_rule=TANGENT_RULES[state["mode"]],

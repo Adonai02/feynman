@@ -10,7 +10,8 @@ RESPONSES = {
     "wrong_model": (
         "alternative_explanation",
         "The learner's mental model is wrong. Give a different explanation from a new angle, then a fresh concrete "
-        "example they have not seen, and ask them to predict its outcome before revealing it.",
+        "example they have not seen, and ask them to predict its outcome before revealing it. If the Simulation line says one "
+        "is available, use show_simulation as that example: predicting and then experimenting exposes a wrong model best.",
     ),
     "procedural_slip": (
         "worked_example_steps",

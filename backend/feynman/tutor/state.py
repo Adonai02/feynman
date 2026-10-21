@@ -17,6 +17,7 @@ class TutorState(TypedDict, total=False):
     last_check_passed: bool | None
     formal_done: bool
     router_guidance: str | None
+    sim_shown_id: int | None  # simulation shown in this concept run (at most one)
     tool_rounds: int
     empty_turns: int
 
@@ -38,6 +39,7 @@ def initial_state(
         "last_check_passed": None,
         "formal_done": False,
         "router_guidance": None,
+        "sim_shown_id": None,
         "tool_rounds": 0,
         "empty_turns": 0,
     }

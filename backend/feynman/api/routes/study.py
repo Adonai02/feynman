@@ -1,5 +1,7 @@
+import json
+
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from feynman.api.sse import sse_response
 from feynman.db import repo
@@ -32,13 +34,22 @@ class StartIn(BaseModel):
     mode: str
 
 
-class TextIn(BaseModel):
-    text: str = Field(min_length=1, max_length=20000)
-
-
 class SideChatIn(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
     thread: int | None = Field(default=None, ge=1)
+
+
+class MessageIn(BaseModel):
+    text: str = Field(default="", max_length=20000)
+    sim_events: list[dict] | None = Field(default=None, max_length=50)
+
+    @model_validator(mode="after")
+    def _something_to_send(self):
+        if not self.text.strip() and not self.sim_events:
+            raise ValueError("Send some text or simulation events.")
+        if self.sim_events and len(json.dumps(self.sim_events)) > 20000:
+            raise ValueError("Simulation events are too large.")
+        return self
 
 
 class OverrideIn(BaseModel):
@@ -70,8 +81,8 @@ def start_session(session_id: int, body: StartIn):
 
 
 @router.post("/sessions/{session_id}/messages")
-def send_message(session_id: int, body: TextIn):
-    return sse_response(runner().send(session_id, body.text))
+def send_message(session_id: int, body: MessageIn):
+    return sse_response(runner().send(session_id, body.text, body.sim_events))
 
 
 @router.post("/sessions/{session_id}/retry")

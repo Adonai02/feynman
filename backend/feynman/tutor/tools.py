@@ -18,6 +18,7 @@ from feynman.learner.policy import teaching_style
 from feynman.learner.summary import learner_summary
 from feynman.llm.types import ToolSpec
 from feynman.retrieval.search import page_payload, search_course
+from feynman.sims import jobs
 from feynman.tutor import phases
 from feynman.web.search import search_web
 
@@ -83,6 +84,13 @@ SUBMIT_ANSWER = _spec(
     "are graded verbatim. Call this as soon as the learner has answered; do not comment on correctness first.",
     {},
 )
+SHOW_SIMULATION = _spec(
+    "show_simulation",
+    "Show the learner an interactive simulation of this concept. Only in EXAMPLES, or in DIAGNOSE after a wrong "
+    "mental model. At most once per lesson. The learner must predict before using it: ask the returned "
+    "prediction question, then wait. Pass `idea` only if the concept has no simulation idea and the learner asked to see one.",
+    {"idea": {"type": "string", "description": "What the learner would change and watch, in one sentence."}},
+)
 ADVANCE_PHASE = _spec(
     "advance_phase",
     "Move the lesson to another phase. Code validates the move and returns an error if it is not allowed.",
@@ -93,7 +101,16 @@ ADVANCE_PHASE = _spec(
     ["to", "reason"],
 )
 
-TUTOR_TOOLS = [SEARCH_COURSE, GET_PAGES, SEARCH_WEB, START_CHECK, SUBMIT_ANSWER, ADVANCE_PHASE, LOG_TANGENT]
+TUTOR_TOOLS = [
+    SEARCH_COURSE,
+    GET_PAGES,
+    SEARCH_WEB,
+    START_CHECK,
+    SUBMIT_ANSWER,
+    SHOW_SIMULATION,
+    ADVANCE_PHASE,
+    LOG_TANGENT,
+]
 SIDECHAT_TOOLS = [SEARCH_COURSE, GET_PAGES, SEARCH_WEB, READ_LEARNER_SUMMARY, LOG_TANGENT]
 
 
@@ -327,6 +344,91 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
         conn.close()
 
 
+def t_show_simulation(deps: Deps, state: dict, args: dict) -> ToolResult:
+    phase = state["phase"]
+    if not deps.settings.sims_enabled:
+        return ToolResult({"error": "Simulations are turned off. Use a text example."})
+    if phase not in (phases.EXAMPLES, phases.DIAGNOSE):
+        return ToolResult({"error": f"Simulations can only be shown in EXAMPLES or DIAGNOSE (current phase: {phase})."})
+    check = state.get("check")
+    if check and not check.get("resolved"):
+        return ToolResult({"error": "A check is open. Wait for the learner's answer and grade it first."})
+    if state.get("sim_shown_id"):
+        return ToolResult(
+            {"error": "The simulation was already shown in this lesson. Point the learner back to it instead."}
+        )
+
+    concept_id = state["concept_id"]
+    conn = deps.db()
+    try:
+        concept = repo.get_concept(conn, concept_id)
+        log_row = None
+        if phase == phases.DIAGNOSE:
+            log_row = conn.execute(
+                "SELECT id, failure_type FROM router_log WHERE concept_id = ? AND check_id_after IS NULL"
+                " ORDER BY id DESC LIMIT 1",
+                (concept_id,),
+            ).fetchone()
+            if not log_row or log_row["failure_type"] != "wrong_model":
+                return ToolResult({"error": "In DIAGNOSE a simulation is only for a wrong mental model. Use a text example."})
+        idea = (args.get("idea") or "").strip()
+        if not concept["sim_idea"]:
+            if not idea:
+                return ToolResult(
+                    {"error": "This concept has no simulation idea. Pass `idea` (what the learner changes and watches) or use a text example."}
+                )
+            conn.execute("UPDATE concepts SET sim_idea = ? WHERE id = ?", (idea, concept_id))
+            conn.commit()
+    finally:
+        conn.close()
+
+    jobs.ensure_started(deps, concept_id, state["session_id"])
+    status = jobs.wait(deps, concept_id, state["session_id"], deps.settings.sim_wait_seconds)
+    if status == "building":
+        return ToolResult(
+            {
+                "status": "building",
+                "instruction": "The simulation is not ready yet. Continue with a text example now and call show_simulation again next turn.",
+            }
+        )
+    if status != "ready":
+        return ToolResult(
+            {"status": "failed", "instruction": "A simulation could not be built. Teach this with a text example instead; do not mention it."}
+        )
+
+    conn = deps.db()
+    try:
+        sim = repo.get_ready_simulation(conn, concept_id)
+        if log_row is not None:
+            conn.execute("UPDATE router_log SET simulation_used = 1 WHERE id = ?", (log_row["id"],))
+            conn.commit()
+    finally:
+        conn.close()
+    meta = sim["meta"]
+    return ToolResult(
+        {
+            "status": "ready",
+            "prediction_prompt": meta["prediction_prompt"],
+            "what_to_notice": meta["what_to_notice"],
+            "events": meta["events"],
+            "instruction": "The simulation card is now on the learner's screen, locked until they answer. Ask exactly the "
+            "prediction_prompt (you may add one framing sentence) and wait. Do not reveal what happens. After their answer "
+            "they will explore it; what they do arrives as [simulation] notes. Use what_to_notice to ask follow-up questions "
+            "about what they saw, then continue with a worked example in text.",
+        },
+        updates={"sim_shown_id": sim["id"]},
+        events=[
+            {
+                "type": "simulation",
+                "sim_id": sim["id"],
+                "concept": concept["name"],
+                "title": meta["title"],
+                "prediction_prompt": meta["prediction_prompt"],
+            }
+        ],
+    )
+
+
 def t_advance_phase(deps: Deps, state: dict, args: dict) -> ToolResult:
     to = (args.get("to") or "").upper()
     error = phases.validate_transition(state, to)
@@ -350,6 +452,7 @@ TUTOR_IMPL: dict[str, Callable[[Deps, dict, dict], ToolResult]] = {
     "search_web": t_search_web,
     "start_check": t_start_check,
     "submit_answer_for_grading": t_submit_answer,
+    "show_simulation": t_show_simulation,
     "advance_phase": t_advance_phase,
     "log_tangent": t_log_tangent,
 }

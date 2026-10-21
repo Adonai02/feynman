@@ -15,6 +15,7 @@ from feynman.db import repo
 from feynman.db.conn import now_iso
 from feynman.deps import Deps
 from feynman.learner.policy import promote_external_prereqs, teaching_style
+from feynman.sims import jobs
 from feynman.tutor import phases
 from feynman.tutor.graph import build_tutor_graph, get_checkpointer, system_note
 from feynman.tutor.state import initial_state
@@ -73,9 +74,9 @@ class SessionRunner:
                 conn.close()
             yield from self._start_concept(session_id, 0)
 
-    def send(self, session_id: int, text: str) -> Iterator[dict]:
+    def send(self, session_id: int, text: str, sim_events: list[dict] | None = None) -> Iterator[dict]:
         text = text.strip()
-        if not text:
+        if not text and not sim_events:
             raise SessionError("Empty message.")
         with self._locked(session_id):
             session, concept_id = self._active(session_id)
@@ -83,8 +84,11 @@ class SessionRunner:
             snap = self.graph.get_state(config)
             if not snap.interrupts:
                 raise SessionError("The tutor is not waiting for a reply (retry the last turn if it failed).")
-            yield self._event(session_id, {"type": "message", "role": "learner", "text": text})
-            yield from self._run(session_id, concept_id, Command(resume=text))
+            if sim_events:
+                yield self._event(session_id, {"type": "sim_report", "count": len(sim_events)})
+            if text:
+                yield self._event(session_id, {"type": "message", "role": "learner", "text": text})
+            yield from self._run(session_id, concept_id, Command(resume={"text": text, "sim_events": sim_events}))
 
     def retry(self, session_id: int) -> Iterator[dict]:
         """Resume a turn that failed mid-way (e.g. an LLM error)."""
@@ -182,6 +186,8 @@ class SessionRunner:
             concept = repo.get_concept(conn, concept_id)
         finally:
             conn.close()
+        if self.deps.settings.sims_enabled and concept["sim_idea"]:
+            jobs.ensure_started(self.deps, concept_id, session_id)  # builds while the learner is still in PROBE/EXPLAIN
 
         phase = phases.entry_phase(style.style)
         state = initial_state(
