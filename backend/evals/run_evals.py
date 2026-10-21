@@ -3,13 +3,18 @@
     make eval                       # everything
     uv run python -m evals.run_evals --only judge
     uv run python -m evals.run_evals --only extraction,tutor
+    uv run python -m evals.run_evals --only sims      # opt-in: up to 3 simulations, real tokens
 
 Needs GEMINI_API_KEY; extraction and tutor evals also need FEYNMAN_EVAL_PDF_DIR
 (the PSR week-3 folder). Each run uses a fresh data dir under evals/results/<stamp>/
 and prints a scorecard plus token usage.
 
 Targets: extraction ≥ 14/16 concepts and ≥ 70% page overlap; judge ≥ 85% agreement
-with all "I understand"-style answers failing; tutor scenarios all pass.
+with all "I understand"-style answers failing; tutor scenarios all pass; sims: ≥ 70% of concepts
+with a simulation idea end up with a built simulation (draft target: it decides whether one-call
+generation plus the repair ladder is enough, or whether an agent harness is worth considering,
+FEYNMAN_DESIGN §9.2). The report lists which rung produced each one; the HTML files are saved next
+to report.json so they can be opened and judged by eye, since "passes the checker" is not "teaches well".
 """
 
 import argparse
@@ -28,6 +33,7 @@ from feynman.deps import Deps, set_deps
 from feynman.ingest.pipeline import ingest_document, register_upload
 from feynman.llm.types import Message
 from feynman.session.outer import SessionRunner
+from feynman.sims.generate import build_simulation
 
 EVALS = Path(__file__).parent
 GOLDEN = json.loads((EVALS / "golden" / "psr_week3_concepts.json").read_text())
@@ -165,6 +171,62 @@ def eval_judge(deps: Deps) -> dict:
     }
 
 
+# ---------------------------------------------------------------- sims
+
+MAX_SIM_CONCEPTS = 3
+SIM_TARGET = 0.7
+RUNGS = ("first_try", "utility_repair", "tutor_repair")
+
+
+def eval_sims(deps: Deps, extraction: dict, out_dir: Path) -> dict:
+    course_id = extraction.get("course_id")
+    if not course_id:
+        return {"skipped": "needs the extraction eval's course"}
+    conn = deps.db()
+    try:
+        concepts = [c for c in repo.list_concepts(conn, course_id) if c["sim_idea"]][:MAX_SIM_CONCEPTS]
+    finally:
+        conn.close()
+    if not concepts:
+        return {"skipped": "extraction produced no simulation ideas"}
+    (out_dir / "sims").mkdir(parents=True, exist_ok=True)
+
+    rows = []
+    for c in concepts:
+        print(f"  simulation: {c['name']} …", flush=True)
+        conn = deps.db()
+        try:
+            sim_id = repo.insert_simulation(conn, c["id"], None)
+        finally:
+            conn.close()
+        build_simulation(deps, sim_id)
+        conn = deps.db()
+        try:
+            sim = repo.get_simulation(conn, sim_id)
+        finally:
+            conn.close()
+        ready = sim["status"] == "ready"
+        if ready:
+            (out_dir / "sims" / f"{c['id']}-{c['name'].replace('/', '-')[:40]}.html").write_text(sim["html"])
+        rows.append(
+            {
+                "concept": c["name"],
+                "idea": c["sim_idea"],
+                "ready": ready,
+                "rung": RUNGS[len(sim["attempts"]) - 1] if ready else None,
+                "attempts": [{"model": a["model"], "errors": a["errors"], "latency_ms": a.get("latency_ms")} for a in sim["attempts"]],
+                "seconds": round(sum(a.get("latency_ms") or 0 for a in sim["attempts"]) / 1000, 1),
+            }
+        )
+    built = sum(r["ready"] for r in rows)
+    return {
+        "built": f"{built}/{len(rows)}",
+        "by_rung": {rung: sum(r["rung"] == rung for r in rows) for rung in RUNGS} | {"failed": len(rows) - built},
+        "simulations": rows,
+        "pass": built / len(rows) >= SIM_TARGET,
+    }
+
+
 # ---------------------------------------------------------------- tutor
 
 def eval_tutor(deps: Deps, extraction: dict) -> dict:
@@ -291,7 +353,7 @@ def main(argv: list[str] | None = None) -> int:
 
     report: dict = {"models": {"tutor": settings.tutor_model, "utility": settings.utility_model}}
     extraction: dict = {}
-    if "extraction" in only or "tutor" in only:
+    if only & {"extraction", "tutor", "sims"}:
         print("extraction eval")
         extraction = eval_extraction(deps)
         report["extraction"] = {k: v for k, v in extraction.items() if k != "mapping"}
@@ -301,6 +363,9 @@ def main(argv: list[str] | None = None) -> int:
     if "tutor" in only:
         print("tutor eval")
         report["tutor"] = eval_tutor(deps, extraction)
+    if "sims" in only:
+        print("simulation eval")
+        report["sims"] = eval_sims(deps, extraction, out_dir)
 
     conn = deps.db()
     try:
