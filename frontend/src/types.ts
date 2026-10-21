@@ -87,7 +87,14 @@ export interface Session {
   started_at: string | null
   ended_at: string | null
   events: StoredEvent[]
-  tutor: { concept_id: number; phase: string; style: string; awaiting_learner: boolean; can_retry: boolean } | null
+  tutor: {
+    concept_id: number
+    phase: string
+    style: string
+    awaiting_learner: boolean
+    can_retry: boolean
+    open_check: { kind: string; concept: string | null; attempts: number } | null
+  } | null
 }
 
 export interface Page {
