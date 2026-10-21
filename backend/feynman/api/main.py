@@ -6,7 +6,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from feynman.api.routes import courses, study
+from feynman.api.routes import courses, sims, study
 from feynman.config import REPO_ROOT
 from feynman.deps import get_deps
 
@@ -23,6 +23,7 @@ async def lifespan(_app: FastAPI):
 app = FastAPI(title="Feynman", lifespan=lifespan)
 app.include_router(courses.router)
 app.include_router(study.router)
+app.include_router(sims.router)
 
 
 @app.get("/api/health")

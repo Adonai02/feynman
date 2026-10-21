@@ -2,6 +2,7 @@
 
 install:
 	cd backend && uv sync
+	cd backend && uv run playwright install chromium
 	cd frontend && npm install
 
 # Backend on :8000 and Vite on :5173 (proxying /api). Open http://localhost:5173

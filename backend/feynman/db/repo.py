@@ -220,6 +220,63 @@ def get_state(conn: sqlite3.Connection, concept_id: int) -> dict:
     return _row(conn.execute("SELECT * FROM concept_state WHERE concept_id = ?", (concept_id,)).fetchone())
 
 
+# ---------- simulations ----------
+
+def _hydrate_simulation(sim: dict | None) -> dict | None:
+    if sim:
+        sim["meta"] = json.loads(sim.pop("meta_json")) if sim["meta_json"] else None
+        sim["attempts"] = json.loads(sim.pop("attempts_json"))
+    return sim
+
+
+def insert_simulation(conn: sqlite3.Connection, concept_id: int, session_id: int | None) -> int:
+    cur = conn.execute(
+        "INSERT INTO simulations (concept_id, session_id, status, created_at, updated_at) VALUES (?, ?, 'building', ?, ?)",
+        (concept_id, session_id, now_iso(), now_iso()),
+    )
+    conn.commit()
+    return cur.lastrowid
+
+
+def finish_simulation(
+    conn: sqlite3.Connection, sim_id: int, status: str, html: str | None, meta: dict | None, attempts: list[dict]
+) -> None:
+    conn.execute(
+        "UPDATE simulations SET status = ?, html = ?, meta_json = ?, attempts_json = ?, updated_at = ? WHERE id = ?",
+        (status, html, json.dumps(meta) if meta else None, json.dumps(attempts), now_iso(), sim_id),
+    )
+    conn.commit()
+
+
+def get_simulation(conn: sqlite3.Connection, sim_id: int) -> dict | None:
+    return _hydrate_simulation(_row(conn.execute("SELECT * FROM simulations WHERE id = ?", (sim_id,)).fetchone()))
+
+
+def get_ready_simulation(conn: sqlite3.Connection, concept_id: int) -> dict | None:
+    return _hydrate_simulation(
+        _row(
+            conn.execute(
+                "SELECT * FROM simulations WHERE concept_id = ? AND status = 'ready' ORDER BY id DESC LIMIT 1",
+                (concept_id,),
+            ).fetchone()
+        )
+    )
+
+
+def sim_status(conn: sqlite3.Connection, concept_id: int, session_id: int | None = None) -> str:
+    """ready | building | failed | none. `failed` only counts failures from `session_id` (one try per session)."""
+    if get_ready_simulation(conn, concept_id):
+        return "ready"
+    if conn.execute("SELECT 1 FROM simulations WHERE concept_id = ? AND status = 'building'", (concept_id,)).fetchone():
+        return "building"
+    if session_id is not None and conn.execute(
+        "SELECT 1 FROM simulations WHERE concept_id = ? AND session_id = ? AND status = 'failed'",
+        (concept_id, session_id),
+    ).fetchone():
+        return "failed"
+    return "none"
+
+
 # ---------- sessions & events ----------
 
 def get_session(conn: sqlite3.Connection, session_id: int) -> dict | None:

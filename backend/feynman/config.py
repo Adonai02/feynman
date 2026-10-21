@@ -30,6 +30,8 @@ class Settings(BaseSettings):
     minutes_per_new_concept: int = 15
     max_tool_rounds_per_turn: int = 8
     describe_workers: int = 4
+    sims_enabled: bool = True
+    sim_wait_seconds: int = 20
 
     @field_validator("feynman_data_dir")
     @classmethod

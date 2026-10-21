@@ -3,6 +3,7 @@
 import sqlite3
 from dataclasses import dataclass
 from functools import cached_property
+from typing import Callable
 
 from feynman.config import Settings, get_settings
 from feynman.db.conn import connect, migrate
@@ -14,6 +15,7 @@ from feynman.llm.log import db_call_logger
 class Deps:
     settings: Settings
     _llm: LLMClient | None = None
+    _sim_verifier: Callable[[str], list[str]] | None = None
 
     def db(self) -> sqlite3.Connection:
         """A new connection per unit of work (request, background task, tool call)."""
@@ -24,6 +26,15 @@ class Deps:
         if self._llm is not None:
             return self._llm
         return GeminiClient(self.settings.gemini_api_key, on_call=db_call_logger(self.settings.db_path))
+
+    @cached_property
+    def sim_verifier(self) -> Callable[[str], list[str]]:
+        """Headless-browser check of generated simulations; tests inject a fake."""
+        if self._sim_verifier is not None:
+            return self._sim_verifier
+        from feynman.sims.verify import verify_html
+
+        return verify_html
 
     def init_storage(self) -> None:
         for d in (self.settings.feynman_data_dir, self.settings.pdf_dir, self.settings.pages_dir):
