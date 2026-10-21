@@ -9,10 +9,13 @@ interface Draft {
   summary: string
   prereq_keys: string[]
   external_prereqs: string[]
+  sim_idea: string
   concept?: Concept
 }
 
 let newCounter = 0
+
+const SIM_STATUS = { ready: 'simulation built', building: 'building…', failed: 'last build failed', none: '' }
 
 function toDraft(c: Concept): Draft {
   return {
@@ -21,6 +24,7 @@ function toDraft(c: Concept): Draft {
     summary: c.summary,
     prereq_keys: c.prereq_ids.map(String),
     external_prereqs: c.external_prereqs,
+    sim_idea: c.sim_idea ?? '',
     concept: c,
   }
 }
@@ -71,7 +75,7 @@ export function SyllabusTab({ course }: { course: Course }) {
 
   function add() {
     const key = `new-${++newCounter}`
-    setDrafts((ds) => [...ds, { key, name: '', summary: '', prereq_keys: [], external_prereqs: [] }])
+    setDrafts((ds) => [...ds, { key, name: '', summary: '', prereq_keys: [], external_prereqs: [], sim_idea: '' }])
     setOpen(key)
     setDirty(true)
   }
@@ -94,6 +98,7 @@ export function SyllabusTab({ course }: { course: Course }) {
             summary: d.summary,
             prereq_keys: d.prereq_keys,
             external_prereqs: d.external_prereqs,
+            sim_idea: d.sim_idea.trim() || null,
           })),
         },
       })
@@ -200,6 +205,14 @@ export function SyllabusTab({ course }: { course: Course }) {
                       })}
                     </div>
                   </div>
+                  <label>
+                    Simulation idea{' '}
+                    <span className="muted">
+                      (what the learner changes and watches; leave empty if nothing can be manipulated
+                      {d.concept && d.concept.sim_status !== 'none' ? ` · ${SIM_STATUS[d.concept.sim_status]}` : ''})
+                    </span>
+                    <textarea rows={2} value={d.sim_idea} onChange={(e) => update(d.key, { sim_idea: e.target.value })} />
+                  </label>
                   <label>
                     Assumed background{' '}
                     <span className="muted">(comma-separated; checked with a quick question before teaching)</span>

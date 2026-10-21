@@ -41,6 +41,8 @@ export interface Concept {
   pages: { id: number; label: string | null }[]
   sources: { url: string; title: string | null }[]
   harvested_questions: string[]
+  sim_idea: string | null
+  sim_status: 'ready' | 'building' | 'failed' | 'none'
   state: ConceptState
 }
 
