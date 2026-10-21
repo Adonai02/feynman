@@ -36,6 +36,11 @@ class TextIn(BaseModel):
     text: str = Field(min_length=1, max_length=20000)
 
 
+class SideChatIn(BaseModel):
+    text: str = Field(min_length=1, max_length=20000)
+    thread: int | None = Field(default=None, ge=1)
+
+
 class OverrideIn(BaseModel):
     passed: bool
     reason: str = Field(min_length=1)
@@ -80,8 +85,12 @@ def end_session(session_id: int):
 
 
 @router.post("/sessions/{session_id}/sidechat")
-def sidechat(session_id: int, body: TextIn):
-    return sse_response(side_chat(get_deps(), session_id, body.text))
+def sidechat(session_id: int, body: SideChatIn):
+    # Side chats could hand over the answer, so they pause while a graded check is open (§5.3).
+    tutor = runner().tutor_state(session_id)
+    if tutor and tutor["open_check"]:
+        raise HTTPException(409, "Side chat is paused while a check is open.")
+    return sse_response(side_chat(get_deps(), session_id, body.text, body.thread))
 
 
 @router.get("/sessions/{session_id}")

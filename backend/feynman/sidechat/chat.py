@@ -22,7 +22,8 @@ Use LaTeX with $...$ inline and $$...$$ for display."""
 MAX_ROUNDS = 5
 
 
-def side_chat(deps: Deps, session_id: int, text: str) -> Iterator[dict]:
+def side_chat(deps: Deps, session_id: int, text: str, thread: int | None = None) -> Iterator[dict]:
+    """Answer in an existing thread, or start a new one when `thread` is None."""
     conn = deps.db()
     try:
         session = repo.get_session(conn, session_id)
@@ -33,10 +34,19 @@ def side_chat(deps: Deps, session_id: int, text: str) -> Iterator[dict]:
         plan = session.get("chosen_plan") or []
         if plan and session["current_index"] < len(plan):
             concept_name = plan[session["current_index"]]["name"]
+        if thread is None:
+            # Count from the events the learner sees (older events have no thread: thread 1).
+            row = conn.execute(
+                "SELECT COALESCE(MAX(COALESCE(json_extract(payload_json, '$.thread'), 1)), 0)"
+                " FROM session_events WHERE session_id = ? AND channel = 'side'",
+                (session_id,),
+            ).fetchone()
+            thread = row[0] + 1
         history = [
             Message.model_validate(json.loads(r[0]))
             for r in conn.execute(
-                "SELECT message_json FROM sidechat_messages WHERE session_id = ? ORDER BY id", (session_id,)
+                "SELECT message_json FROM sidechat_messages WHERE session_id = ? AND thread = ? ORDER BY id",
+                (session_id, thread),
             )
         ]
     finally:
@@ -44,7 +54,7 @@ def side_chat(deps: Deps, session_id: int, text: str) -> Iterator[dict]:
 
     state = {"course_id": session["course_id"], "session_id": session_id}
     new_messages = [Message.user(text)]
-    learner_event = {"type": "message", "role": "learner", "text": text}
+    learner_event = {"type": "message", "role": "learner", "text": text, "thread": thread}
     _persist_event(deps, session_id, learner_event)
     yield learner_event
 
@@ -59,7 +69,7 @@ def side_chat(deps: Deps, session_id: int, text: str) -> Iterator[dict]:
         )
         new_messages.append(resp.message)
         if resp.text.strip():
-            ev = {"type": "message", "role": "assistant", "text": resp.text.strip()}
+            ev = {"type": "message", "role": "assistant", "text": resp.text.strip(), "thread": thread}
             _persist_event(deps, session_id, ev)
             yield ev
         if not resp.function_calls:
@@ -74,6 +84,7 @@ def side_chat(deps: Deps, session_id: int, text: str) -> Iterator[dict]:
                     out = impl(deps, state, call.args)
                     result = out.response
                     for ev in out.events:
+                        ev = {**ev, "thread": thread}
                         _persist_event(deps, session_id, ev)
                         yield ev
                 except Exception as e:
@@ -84,8 +95,8 @@ def side_chat(deps: Deps, session_id: int, text: str) -> Iterator[dict]:
     conn = deps.db()
     try:
         conn.executemany(
-            "INSERT INTO sidechat_messages (session_id, message_json, created_at) VALUES (?, ?, ?)",
-            [(session_id, m.model_dump_json(), now_iso()) for m in new_messages],
+            "INSERT INTO sidechat_messages (session_id, thread, message_json, created_at) VALUES (?, ?, ?, ?)",
+            [(session_id, thread, m.model_dump_json(), now_iso()) for m in new_messages],
         )
         conn.commit()
     finally:

@@ -116,12 +116,18 @@ class SessionRunner:
         concept_id = session["chosen_plan"][session["current_index"]]["concept_id"]
         snap = self.graph.get_state(self._config(session_id, concept_id))
         values = snap.values or {}
+        check = values.get("check")
         return {
             "concept_id": concept_id,
             "phase": values.get("phase"),
             "style": values.get("style"),
             "awaiting_learner": bool(snap.interrupts),
             "can_retry": bool(snap.next) and not snap.interrupts,
+            "open_check": (
+                {"kind": check["kind"], "concept": check.get("target_name"), "attempts": check["attempts"]}
+                if check and not check.get("resolved")
+                else None
+            ),
         }
 
     # ---------- internals ----------

@@ -131,8 +131,21 @@ def test_ingest_edit_study_flow(client, fake_llm, conn):
     tool_reply = f.requests[-1]["messages"][-1].parts[0].function_response.response
     assert tool_reply["results"][0]["cite_as"] == "[w03-01 p.2]"
     assert "start_check" not in f.requests[-1]["tools"] and "submit_answer_for_grading" not in f.requests[-1]["tools"]
+    assert {e.get("thread") for e in ev if e["type"] != "end"} == {1}
     session = client.get(f"/api/sessions/{sid}").json()
     assert session["tutor"]["phase"] == "PROBE" and session["tutor"]["awaiting_learner"]
+    assert session["tutor"]["open_check"] is None
+
+    # No thread starts a new one with its own history; passing a thread continues it.
+    f.queue("sidechat", text="UCS is Dijkstra that stops at the goal.")
+    ev = sse_events(client.post(f"/api/sessions/{sid}/sidechat", json={"text": "Dijkstra vs UCS?"}))
+    assert {e.get("thread") for e in ev if e["type"] != "end"} == {2}
+    assert len(f.requests[-1]["messages"]) == 1
+    f.queue("sidechat", text="Yes, layer by layer.")
+    ev = sse_events(client.post(f"/api/sessions/{sid}/sidechat", json={"text": "so BFS is layers?", "thread": 1}))
+    assert {e.get("thread") for e in ev if e["type"] != "end"} == {1}
+    assert len(f.requests[-1]["messages"]) > 1
+    assert "Dijkstra vs UCS?" not in json.dumps([m.model_dump() for m in f.requests[-1]["messages"]])
 
     # Jump to a check and pass it; then override the grade.
     for to in ("EXPLAIN", "EXAMPLES", "CHECK"):
@@ -143,6 +156,12 @@ def test_ingest_edit_study_flow(client, fake_llm, conn):
     f.queue("tutor", text="Why must weights be non-negative?")
     sse_events(client.post(f"/api/sessions/{sid}/messages", json={"text": "it would loop forever"}))
 
+    # While the check is open, side chat is paused (it could hand over the answer).
+    open_check = client.get(f"/api/sessions/{sid}").json()["tutor"]["open_check"]
+    assert open_check == {"kind": "quiz", "concept": "Dijkstra", "attempts": 0}
+    r = client.post(f"/api/sessions/{sid}/sidechat", json={"text": "what's the answer?"})
+    assert r.status_code == 409
+
     f.queue("tutor", calls=[("submit_answer_for_grading", {})])
     f.queue("judge", parsed=JudgeVerdict(score=0.8, feedback_for_tutor="good"))
     f.queue("tutor", text="Correct. Now the formal argument...")
@@ -151,6 +170,7 @@ def test_ingest_edit_study_flow(client, fake_llm, conn):
     )
     result = next(e for e in ev if e["type"] == "check_result")
     assert result["passed"] and result["mastery"] == "passed_once"
+    assert client.get(f"/api/sessions/{sid}").json()["tutor"]["open_check"] is None
 
     o = client.post(f"/api/checks/{result['check_id']}/override", json={"passed": False, "reason": "I guessed"})
     assert o.json()["mastery"] == "learning"
@@ -252,3 +272,4 @@ def test_course_validation(client):
     c = client.post("/api/courses", json={"name": "X"}).json()
     assert c["default_mode"] == "want_to"
     assert client.patch(f"/api/courses/{c['id']}", json={"exam_date": "2026-12-01"}).json()["exam_date"] == "2026-12-01"
+
