@@ -209,7 +209,7 @@ Screens (React Router):
 
 ### M7 — Evals and docs
 - `make eval` runs extraction, judge, and tutor evals against live Gemini and prints a scorecard + total cost from `llm_calls`.
-- Update `FEYNMAN_DESIGN.md` §9: mark resolved — LLM provider (Gemini, model ids in config), search provider (Gemini built-in), frontend/retrieval stack, mode selection (inferred default + override).
+- Update `FEYNMAN_DESIGN.md` §10: mark resolved — LLM provider (Gemini, model ids in config), search provider (Gemini built-in), frontend/retrieval stack, mode selection (inferred default + override).
 - README: setup (`uv sync`, `npm install`, `.env`), `make dev`, how to ingest a course.
 
 ---

@@ -2,7 +2,12 @@
 
 A briefing document for a coding agent. It summarizes the objective of the application, the learning research behind its design, and the proposed agentic loop. Read it top to bottom before discussing architecture or writing code.
 
-**Status of this document:** design stage, no code yet. Each section is marked as either **Decided** (stated by the project owner) or **Proposed** (suggested during design discussion, open to change).
+**Status of this document:** v1 is implemented (2026-10-05). This document stays the source of truth for *why*; each section is marked as either **Decided** (stated by the project owner) or **Proposed** (suggested during design discussion, open to change).
+
+**Related documents**
+- [`docs/BACKEND.md`](docs/BACKEND.md): how the backend is built: modules, data model, tutor graph and tools, phase rules, API and events, testing.
+- [`docs/FRONTEND.md`](docs/FRONTEND.md): how the web UI is built: screens, API/SSE client, study screen, styling.
+- [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md): the v1 build plan and where the implementation deviates from it.
 
 ---
 
@@ -63,7 +68,7 @@ The owner wants Feynman to treat two situations differently, because the learner
 
 ## 4. Research summary
 
-Findings gathered to test the lesson structure and the two modes. Sources are listed in section 11.
+Findings gathered to test the lesson structure and the two modes. Sources are listed in section 12.
 
 ### 4.1 Have to study
 
@@ -161,6 +166,7 @@ This is where the agent picks a tool on its own. The mapping is a design guess, 
 4. **One concept thread at a time.** Video segments are cumulative.
 5. **Explanation segments stay under about six minutes.**
 6. **Tangents go to side chats.**
+7. **Side chats pause while a graded check is open.** A side answer could hand over the check's answer, which would break invariant 1. Enforced by the API (409) and shown in the UI.
 
 ### 5.4 Mode parameters
 
@@ -171,6 +177,40 @@ This is where the agent picks a tool on its own. The mapping is a design guess, 
 | Check | Exam-style quiz | Teach it back or build something |
 | Tangents | Deferred to side chat | Allowed, logged as new concepts |
 | Review schedule | Strict, driven by exam date | Loose |
+
+### 5.5 The loop per study type (as implemented)
+
+Both loops start the same way: the learner's prerequisites decide the entry point (§6). They differ in the probe, the check, whether the formal version is required, and how they end. Every arrow between steps is validated in code ([`docs/BACKEND.md`](docs/BACKEND.md) §7).
+
+**Have to study** (exam-driven)
+
+```mermaid
+flowchart LR
+  S([Concept]) --> Q{Prerequisites?}
+  Q -- untested --> B[Background check] --> Q
+  Q -- weak --> EX
+  Q -- passed --> P[Predict<br/>1–2 min]
+  P --> X[Explain] --> EX[Examples<br/>worked → faded] --> C[Exam-style quiz<br/>2 attempts]
+  C -- pass --> F[Formal version<br/>required] --> U([Update mastery<br/>review before exam])
+  C -- fail twice --> R[Repair<br/>worked example + router] --> EX
+```
+
+**Want to study** (curiosity-driven)
+
+```mermaid
+flowchart LR
+  S([Concept]) --> Q{Prerequisites?}
+  Q -- untested --> B[Background check] --> Q
+  Q -- weak --> EX
+  Q -- passed --> P[Open problem<br/>productive struggle]
+  P --> X[Explain] --> EX[Examples] --> C[Explain it back<br/>2 attempts]
+  C -- pass --> F[Formal version<br/>optional, as deep as curiosity goes] --> M[Make something]
+  C -- pass --> M
+  M --> U([Update mastery<br/>loose review])
+  C -- fail twice --> R[Repair<br/>worked example + router] --> EX
+```
+
+In both modes, saying "I understand" never moves the loop forward; only a graded check does. Tangents go to the side chat in have-to mode; in want-to mode the tutor may answer briefly, and both log them as candidate concepts.
 
 ---
 
@@ -194,7 +234,7 @@ The quick diagnostic avoids a cold-start problem: on day one every concept is `u
 
 ## 7. Architecture (Decided 2026-10-05)
 
-Two layers. The loop's invariants are enforced by code; the conversation inside a step is free.
+Two layers. The loop's invariants are enforced by code; the conversation inside a step is free. Implementation details: [`docs/BACKEND.md`](docs/BACKEND.md) (server, tutor, data) and [`docs/FRONTEND.md`](docs/FRONTEND.md) (web UI).
 
 - **Outer loop (plain code / small LangGraph graph):** plan session → learner picks → for each concept: run tutor → update learner model → schedule next review.
 - **Inner tutor (tool-calling agent):** runs the multi-turn dialogue within a concept. The current phase (PROBE, EXPLAIN, EXAMPLES, CHECK, DIAGNOSE, FORMAL) lives in its state; phase transitions are validated by code (e.g. FORMAL and UPDATE are unreachable until a CHECK has been graded).
@@ -202,7 +242,7 @@ Two layers. The loop's invariants are enforced by code; the conversation inside 
 - **Side chats** are separate threads that can read the learner model but cannot write mastery or advance the main loop. Tangents they surface are logged as candidate concepts.
 
 ```
-Web UI ── chat pane · side-chat drawer · session-plan picker · PDF upload
+Web UI ── loop rail · conversation · workbench (sims, slides) · side-chat stack · session-plan picker · PDF upload
    │
 API
    │
@@ -231,7 +271,7 @@ Stores ── learner model (SQLite) · session checkpoints · PDF chunk index �
 | Session start | Agent proposes a plan (e.g. "3 reviews + 1 new concept, ~40 min"); learner picks any subset or overrides |
 | Spacing | FSRS, with intervals capped by the exam date in have-to mode |
 | v1 tools | Cited course retrieval, web search, quiz, explain-it-back, learner model, spaced review |
-| Deferred | Whiteboard, simulations, video search, non-PDF formats |
+| Deferred | Whiteboard, video search, non-PDF formats. Simulations are post-v1 (§9, implemented 2026-10-20) |
 | Derivations | Owner works on paper. v1: learner types the key step or result. Photo upload (vision) is a v1.1 candidate |
 
 ### 8.1 Open-topic mode (no course materials)
@@ -284,7 +324,59 @@ Findings from the first real deck (PSR week 3, 35 slides): the text layer extrac
 
 ---
 
-## 9. Open questions to discuss
+## 9. Simulations and interactive checks (Decided 2026-10-20, post-v1)
+
+### 9.1 When a simulation appears
+
+Code decides **where** a simulation is allowed; the tutor decides **whether** to use one there.
+
+1. **Simulability is decided at ingestion.** Concept extraction adds a `sim_idea` per concept (e.g. "grid where you place walls and pick a heuristic; watch A* expand nodes") or null. The learner can edit it in the concept list, same as 8.1.
+2. **Allowed slots:**
+   - **EXAMPLES:** the first concrete example, when `sim_idea` is set (concreteness fading, 5.1).
+   - **REPAIR:** when `failure_type == wrong_model` (router row in 5.2).
+3. **Within a slot the tutor decides,** and the learner can always ask for one.
+4. **Never in EXPLAIN.** A simulation the learner only watches is a fluent explanation (illusion of learning, 4.1). Every simulation comes with a prediction prompt: predict first, then manipulate.
+5. **Budget:** at most one new generation per concept per session. Simulations are stored per concept and reused on later reviews, so the library grows from on-demand generation.
+6. **The simulation reports back.** It posts structured events (e.g. `{set: {h: "manhattan"}, expanded: 34}`) to the tutor, so the tutor can respond to what the learner did.
+
+### 9.2 How a simulation is generated
+
+Cheapest first; escalate only on failure.
+
+```
+tutor calls make_simulation(spec)       spec = goal, what to manipulate, what to predict, event schema
+  → UTILITY_MODEL writes one self-contained HTML file
+  → headless Playwright check (plain Python, no LLM): loads, no console errors, not blank, sends "ready"
+  → fail: same model, one repair with the errors fed back
+  → fail: TUTOR_MODEL, one repair
+  → fail: text example instead, logged in router_log
+  → pass: stored per concept, rendered in a sandboxed iframe (allow-scripts, no same-origin)
+```
+
+- **Generation starts at concept start** when `sim_idea` is set, so it is ready by EXAMPLES.
+- **Stays on Gemini.** An agent harness (e.g. Claude Agent SDK) or a separate planner/executor split is considered only if an eval of ~10 real PSR/ADL concepts shows the single-call path fails too often. Playwright MCP is not needed: no model drives the browser.
+- **Templates later.** If several concepts share a shape (grid search, slider-driven plots, algorithm traces), the best generated simulations become templates and the model only outputs a JSON config.
+
+### 9.3 Interactive checks (after simulations work)
+
+A simulation in challenge mode ("place walls so BFS and A* expand the same nodes"). The final state is graded by a rule in code instead of the LLM judge, and the result still goes through `grade_attempt`, so only checks update mastery (5.3.1).
+
+### 9.4 Next steps for simulations (2026-10-21)
+
+First live eval (`--only sims`, 3 PSR Week 3 concepts): 3/3 passed on the first try, no repairs and no `TUTOR_MODEL` calls, 60–100 s per build, about 23k output tokens in total. Too small a sample to settle the agent-harness question.
+
+- **Kept as is for now:** a concept's build starts when that concept starts. The first concept of a session can still reach EXAMPLES before its simulation is ready (builds take 60–100 s; the tool waits 20 s, then the tutor gives a text example).
+- **Cut the wait (decide after the end-to-end test):** (1) at session start, queue builds for every concept in the plan, in order; costs about one cheap call per concept the learner never reaches. (2) Build at ingestion for every concept with a `sim_idea`; no wait at all, but pays for concepts never studied. Skip running two candidates at once: double cost for a smaller gain.
+- **Speed up the eval:** `eval_sims` builds one concept after another; run them in parallel (same tokens, about 100 s instead of 4 min).
+- **Bigger measurement:** raise `MAX_SIM_CONCEPTS` back to ~10 across PSR and ADL before deciding on an agent harness (§9.2).
+- **Judge quality, not just "it runs":** the checker only proves the page loads and responds. Open the saved HTML in `evals/results/<stamp>/sims/` and note which ones teach badly; that points at the `sim_generate` prompt, not the retry ladder.
+- **Does it help?** Compare repair pass rates with and without a simulation (`router_log.simulation_used`, Progress tab) after real study sessions.
+- **Interactive checks (§9.3):** a graded challenge mode, after simulations have proven useful.
+- **Smaller items:** make the sandboxed page follow the app's light/dark toggle (it follows the OS today); templates for recurring shapes (§9.2).
+
+---
+
+## 10. Open questions to discuss
 
 Resolved during implementation (2026-10-05):
 - **LLM provider:** Gemini via AI Studio (paid tier). Model ids live in config (`TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`). Cost per study session is still to be measured (`make usage`).
@@ -292,17 +384,17 @@ Resolved during implementation (2026-10-05):
 - **Frontend and retrieval stack:** Vite + React SPA; SQLite FTS5 (BM25) over slide text + figure descriptions, no vector DB in v1.
 - **Mode selection:** inferred default (a course with an exam date is have-to, otherwise want-to), overridable per session.
 - **Concept extraction:** one structured-output call per deck over page text + figure descriptions, then a merge call per course; the learner edits the list.
+- **Simulations (2026-10-20):** generated on demand, stored per concept and reused, so a library grows over time (§9).
 
 Still open:
 1. **Failure classification quality.** v1 uses the judge's `failure_type`. Check it against the owner's own reading of failed answers.
 2. **Evaluating the router and the product.** Router stats are logged and shown on the Progress tab (next-check pass rate per repair strategy). Also track delayed re-test pass rate, and whether the owner still uses Feynman after week 3.
-3. **Simulations (post-v1).** Generated on demand, or a library per course?
-4. **Course vs. standard terminology.** v1 rule (in the tutor prompt): teach in the course's terms and flag the standard usage once. Verify with the `course_terminology` eval scenario.
-5. **Photo upload of paper derivations (v1.1).**
+3. **Course vs. standard terminology.** v1 rule (in the tutor prompt): teach in the course's terms and flag the standard usage once. Verify with the `course_terminology` eval scenario.
+4. **Photo upload of paper derivations (v1.1).**
 
 ---
 
-## 10. Glossary
+## 11. Glossary
 
 - **Explain-it-back:** the learner explains a concept in their own words, and the agent evaluates it.
 - **Concreteness fading:** teaching sequence that moves from concrete to abstract representations.
@@ -313,7 +405,7 @@ Still open:
 
 ---
 
-## 11. Sources
+## 12. Sources
 
 **Short-form video and attention**
 - [Feeds, feelings, and focus (Psychological Bulletin, 2025)](https://ifp.nyu.edu/2025/journal-article-abstracts/bul0000498/)
