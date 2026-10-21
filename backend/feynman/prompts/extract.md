@@ -12,6 +12,7 @@ Return JSON with:
   - `pages`: every page number that teaches or illustrates it.
   - `prereqs`: names of other concepts in THIS list it depends on (exact names).
   - `external_prereqs`: knowledge the deck assumes but does not teach (e.g. "STRIPS", "Priority queues"). Only include ones a student could plausibly lack.
+  - `sim_idea`: one sentence describing an interactive simulation that would build the right mental model: what the student changes and what they watch happen. Use null when nothing can be meaningfully manipulated (definitions, terminology, proofs, pure notation). Good: "Grid where the student places walls and switches heuristic (zero, Manhattan, overestimating) and watches which nodes A* expands and whether the path stays optimal." Null: "Definition of a planning domain".
 - `questions`: for each question the lecturer asks on a slide, `{page, question, concept}` with `concept` set to the concept name it tests.
 
 Aim for 5-12 concepts per deck. Title slides and pure-image slides with no new idea need no concept of their own, but cite them in `pages` if they illustrate one.

@@ -7,9 +7,12 @@ from fastapi.testclient import TestClient
 from feynman.api.main import app
 from feynman.checks.generate import CheckQuestion, Rubric
 from feynman.checks.judge import JudgeVerdict
+from feynman.db import repo
 from feynman.ingest.extract import DeckExtraction, ExtractedConcept, ExtractedQuestion, MergeItem, MergeResult
 from feynman.llm.types import LLMResponse, Message, Source
 from feynman.topics.open_topic import DraftConcept, TopicDraft
+
+from .sim_fixtures import GOOD_HTML
 
 
 @pytest.fixture
@@ -272,4 +275,53 @@ def test_course_validation(client):
     c = client.post("/api/courses", json={"name": "X"}).json()
     assert c["default_mode"] == "want_to"
     assert client.patch(f"/api/courses/{c['id']}", json={"exam_date": "2026-12-01"}).json()["exam_date"] == "2026-12-01"
+
+
+def test_sim_idea_flows_through_extraction_edits_and_the_html_endpoint(client, fake_llm, conn):
+    f = fake_llm
+    course = client.post("/api/courses", json={"name": "PSR"}).json()
+    f.handle("describe", lambda r: LLMResponse(message=Message.model_text("NO_FIGURE")))
+    f.queue(
+        "extract",
+        parsed=DeckExtraction(
+            concepts=[
+                ExtractedConcept(name="A*", summary="g+h", pages=[2], sim_idea="Grid with a heuristic picker."),
+                ExtractedConcept(name="Definitions", summary="Terms", pages=[2]),
+            ]
+        ),
+    )
+    pdf = make_pdf(["Title", "A* search\npriority = cost + heuristic\nmore text to make this page long enough " * 3])
+    client.post(f"/api/courses/{course['id']}/documents", files=[("files", ("w03-01 a.pdf", pdf, "application/pdf"))])
+    a_star, definitions = client.get(f"/api/courses/{course['id']}/concepts").json()
+    assert a_star["sim_idea"] == "Grid with a heuristic picker." and a_star["sim_status"] == "none"
+    assert definitions["sim_idea"] is None
+
+    def put(entries):
+        return client.put(f"/api/courses/{course['id']}/concepts", json={"concepts": entries}).json()
+
+    base = [{"key": str(c["id"]), "name": c["name"], "summary": c["summary"]} for c in (a_star, definitions)]
+    kept = put(base)  # a client that does not send sim_idea must not wipe it
+    assert kept[0]["sim_idea"] == "Grid with a heuristic picker."
+    edited = put([{**base[0], "sim_idea": "  Sliders for g and h.  "}, {**base[1], "sim_idea": None}])
+    assert edited[0]["sim_idea"] == "Sliders for g and h." and edited[1]["sim_idea"] is None
+    added = put([*base, {"key": "new-1", "name": "Tie-breaking", "sim_idea": "Pick a tie-break rule."}])
+    assert added[2]["sim_idea"] == "Pick a tie-break rule."
+
+    # Editing the idea discards the simulation built for the old one; leaving it alone keeps it.
+    built = repo.insert_simulation(conn, a_star["id"], None)
+    repo.finish_simulation(conn, built, "ready", GOOD_HTML, {"title": "t"}, [])
+    same = [{**base[0], "sim_idea": "Sliders for g and h."}, base[1]]
+    assert put(same)[0]["sim_status"] == "ready"
+    assert put([{**base[0], "sim_idea": "A different idea."}, base[1]])[0]["sim_status"] == "none"
+
+    assert client.get("/api/simulations/1/html").status_code == 404
+    put([{**base[0], "sim_idea": "Sliders for g and h."}, base[1]])
+    sim_id = repo.insert_simulation(conn, a_star["id"], None)
+    repo.finish_simulation(conn, sim_id, "ready", GOOD_HTML, {"title": "t"}, [{"model": "m"}])
+    page = client.get(f"/api/simulations/{sim_id}/html")
+    assert page.status_code == 200 and page.text == GOOD_HTML
+    assert "default-src 'none'" in page.headers["content-security-policy"]
+    info = client.get(f"/api/concepts/{a_star['id']}/simulation").json()
+    assert info["status"] == "ready" and info["sim_id"] == sim_id and info["meta"] == {"title": "t"}
+    assert client.get(f"/api/courses/{course['id']}/concepts").json()[0]["sim_status"] == "ready"
 

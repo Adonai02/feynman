@@ -156,6 +156,7 @@ class ConceptIn(BaseModel):
     prereq_keys: list[str] = Field(default_factory=list)
     external_prereqs: list[str] = Field(default_factory=list)
     page_ids: list[int] | None = None
+    sim_idea: str | None = None
 
 
 class ConceptsPut(BaseModel):
@@ -173,6 +174,7 @@ def get_concepts(course_id: int):
         labels = {p["id"]: p["label"] for p in repo.get_pages(conn, list(all_pages))}
         for c in concepts:
             c["pages"] = [{"id": pid, "label": labels.get(pid)} for pid in c["page_ids"]]
+            c["sim_status"] = repo.sim_status(conn, c["id"])
             c["harvested_questions"] = [
                 r[0] for r in conn.execute("SELECT text FROM harvested_questions WHERE concept_id = ?", (c["id"],))
             ]
@@ -209,8 +211,16 @@ def put_concepts(course_id: int, body: ConceptsPut):
                         " reviewed_by_learner = MAX(reviewed_by_learner, ?) WHERE id = ?",
                         (c.name.strip(), c.summary.strip(), pos, int(body.accept), cid),
                     )
+                    if "sim_idea" in c.model_fields_set:  # omitted field = keep the stored idea
+                        idea = (c.sim_idea or "").strip() or None
+                        if idea != existing[c.key]["sim_idea"]:
+                            # A simulation built for the old idea would otherwise be reused for ever.
+                            conn.execute("DELETE FROM simulations WHERE concept_id = ?", (cid,))
+                        conn.execute("UPDATE concepts SET sim_idea = ? WHERE id = ?", (idea, cid))
                 else:
-                    cid = repo.insert_concept(conn, course_id, c.name.strip(), c.summary.strip(), "learner", pos)
+                    cid = repo.insert_concept(
+                        conn, course_id, c.name.strip(), c.summary.strip(), "learner", pos, sim_idea=c.sim_idea
+                    )
                     conn.execute("UPDATE concepts SET reviewed_by_learner = ? WHERE id = ?", (int(body.accept), cid))
                 id_by_key[c.key] = cid
             for c in body.concepts:

@@ -18,6 +18,7 @@ class DraftConcept(BaseModel):
     summary: str
     prereqs: list[str] = Field(default_factory=list)
     source_urls: list[str] = Field(default_factory=list)
+    sim_idea: str | None = None
 
 
 class TopicDraft(BaseModel):
@@ -49,7 +50,7 @@ def create_open_topic(deps: Deps, request: str) -> int:
         course_id = repo.create_course(conn, draft.title, default_mode="want_to", has_materials=False)
         ids: dict[str, int] = {}
         for c in draft.concepts[:10]:
-            cid = repo.insert_concept(conn, course_id, c.name.strip(), c.summary.strip(), "web")
+            cid = repo.insert_concept(conn, course_id, c.name.strip(), c.summary.strip(), "web", sim_idea=c.sim_idea)
             ids[c.name.strip().lower()] = cid
             sources = [{"url": u, "title": known_urls.get(u)} for u in c.source_urls if u in known_urls]
             if not sources:

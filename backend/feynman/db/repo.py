@@ -131,14 +131,15 @@ def insert_concept(
     summary: str,
     source: str,
     position: int | None = None,
+    sim_idea: str | None = None,
 ) -> int:
     if position is None:
         position = conn.execute(
             "SELECT COALESCE(MAX(position), -1) + 1 FROM concepts WHERE course_id = ?", (course_id,)
         ).fetchone()[0]
     cur = conn.execute(
-        "INSERT INTO concepts (course_id, name, summary, source, position) VALUES (?, ?, ?, ?, ?)",
-        (course_id, name, summary, source, position),
+        "INSERT INTO concepts (course_id, name, summary, source, position, sim_idea) VALUES (?, ?, ?, ?, ?, ?)",
+        (course_id, name, summary, source, position, (sim_idea or "").strip() or None),
     )
     conn.execute("INSERT INTO concept_state (concept_id) VALUES (?)", (cur.lastrowid,))
     return cur.lastrowid

@@ -159,3 +159,31 @@ def test_no_idea_no_build(deps, conn):
     course = make_course(conn)
     cid = make_concept(conn, course, "Terminology")
     assert jobs.ensure_started(deps, cid, None) == "none"
+
+
+# ---------- backfill ----------
+
+def test_suggest_fills_only_missing_ideas(deps, conn, fake_llm):
+    from feynman.sims.suggest import SimIdeaItem, SimIdeas, suggest_sim_ideas
+
+    course = make_course(conn)
+    a = make_concept(conn, course, "A*")
+    terms = make_concept(conn, course, "Terminology")
+    edited = make_concept(conn, course, "Heuristics")
+    conn.execute("UPDATE concepts SET sim_idea = 'My own idea.' WHERE id = ?", (edited,))
+    conn.commit()
+    fake_llm.queue(
+        "sim_suggest",
+        parsed=SimIdeas(
+            items=[
+                SimIdeaItem(concept_id=a, sim_idea="Grid with a heuristic picker."),
+                SimIdeaItem(concept_id=terms, sim_idea=None),
+                SimIdeaItem(concept_id=edited, sim_idea="Model rewrite that must be ignored."),
+            ]
+        ),
+    )
+    assert suggest_sim_ideas(deps, course) == [("A*", "Grid with a heuristic picker.")]
+    assert repo.get_concept(conn, a)["sim_idea"] == "Grid with a heuristic picker."
+    assert repo.get_concept(conn, terms)["sim_idea"] is None
+    assert repo.get_concept(conn, edited)["sim_idea"] == "My own idea."
+    assert "Heuristics" not in fake_llm.requests[0]["messages"][0].text  # already has one, so not asked about

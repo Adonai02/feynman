@@ -15,6 +15,7 @@ class ExtractedConcept(BaseModel):
     pages: list[int] = Field(default_factory=list)
     prereqs: list[str] = Field(default_factory=list)
     external_prereqs: list[str] = Field(default_factory=list)
+    sim_idea: str | None = None
 
 
 class ExtractedQuestion(BaseModel):
@@ -121,8 +122,14 @@ def merge_into_course(
             cid = item.same_as_id
             for pid in page_ids:
                 conn.execute("INSERT OR IGNORE INTO concept_pages (concept_id, page_id) VALUES (?, ?)", (cid, pid))
+            if (c.sim_idea or "").strip():
+                conn.execute(
+                    "UPDATE concepts SET sim_idea = ? WHERE id = ? AND sim_idea IS NULL", (c.sim_idea.strip(), cid)
+                )
         else:
-            cid = repo.insert_concept(conn, course["id"], c.name.strip(), c.summary.strip(), "pdf")
+            cid = repo.insert_concept(
+                conn, course["id"], c.name.strip(), c.summary.strip(), "pdf", sim_idea=c.sim_idea
+            )
             repo.set_concept_links(conn, cid, page_ids=page_ids, external_prereqs=c.external_prereqs)
         id_by_name[key] = cid
         touched.append(cid)
