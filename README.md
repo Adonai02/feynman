@@ -1,6 +1,6 @@
 # Feynman
 
-An agentic study harness: a tutor that teaches one concept at a time from your course slides, makes you predict, derive and explain, and only counts something as learned when a graded check says so. Design and research: [`FEYNMAN_DESIGN.md`](FEYNMAN_DESIGN.md). Build plan: [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
+An agentic study harness: a tutor that teaches one concept at a time from your course slides, makes you predict, derive and explain, and only counts something as learned when a graded check says so. Design and research: [`FEYNMAN_DESIGN.md`](FEYNMAN_DESIGN.md). How it's built: [`docs/BACKEND.md`](docs/BACKEND.md) and [`docs/FRONTEND.md`](docs/FRONTEND.md). Build plan: [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md).
 
 ## Setup
 
@@ -8,7 +8,7 @@ Requirements: Python 3.12+ with [uv](https://docs.astral.sh/uv/), Node 20+.
 
 ```bash
 cp .env.example .env        # then set GEMINI_API_KEY (AI Studio, paid tier)
-make install
+make install               # also downloads Chromium (Playwright), used to check generated simulations
 make dev                    # backend :8000 + frontend :5173 → open http://localhost:5173
 ```
 
