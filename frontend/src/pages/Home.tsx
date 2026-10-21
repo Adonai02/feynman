@@ -117,7 +117,9 @@ export function Home() {
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Planning, Search & Reasoning" />
           </label>
           <label>
-            Exam date <span className="muted">(optional)</span>
+            <span>
+              Exam date <span className="muted">(optional)</span>
+            </span>
             <input type="date" value={examDate} onChange={(e) => setExamDate(e.target.value)} />
           </label>
           <button className="btn primary" disabled={!name.trim()}>

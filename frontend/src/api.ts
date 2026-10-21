@@ -89,5 +89,3 @@ export const PHASE_LABEL: Record<string, string> = {
   MAKE_SOMETHING: 'Make something',
   DONE: 'Done',
 }
-
-export const PHASE_ORDER = ['PROBE', 'EXPLAIN', 'EXAMPLES', 'CHECK', 'FORMAL', 'DONE']

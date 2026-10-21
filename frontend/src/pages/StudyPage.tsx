@@ -1,15 +1,35 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Link, useLocation, useParams } from 'react-router-dom'
-import { api, MASTERY_LABEL, PHASE_LABEL, PHASE_ORDER, relativeDue, stream } from '../api'
-import { Markdown } from '../components/Markdown'
-import { SlideViewer, type SlideRef } from '../components/SlideViewer'
-import type { Mode, Session, StudyEvent } from '../types'
-import { FAILURE_LABEL } from './ProgressTab'
+import { api, ApiError, MASTERY_LABEL, stream } from '../api'
+import type { SimAction } from '../components/SimulationCard'
+import { fadeThrough, rise } from '../motion'
+import { Composer } from '../study/Composer'
+import { Menu, Panel } from '../study/icons'
+import { deriveLesson, phaseLabel, sideThreads, type SimItem } from '../study/lesson'
+import { LoopRail } from '../study/LoopRail'
+import { SideChatStack } from '../study/SideChatStack'
+import { Transcript } from '../study/Transcript'
+import { Workbench, type WorkbenchItem } from '../study/Workbench'
+import type { Course, Mode, Session, StudyEvent } from '../types'
+
+function useMedia(query: string): boolean {
+  const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
+  useEffect(() => {
+    const m = window.matchMedia(query)
+    const on = () => setMatches(m.matches)
+    m.addEventListener('change', on)
+    return () => m.removeEventListener('change', on)
+  }, [query])
+  return matches
+}
 
 interface StartRequest {
   concept_ids: number[]
   mode: Mode
 }
+
+type SlideItem = Extract<WorkbenchItem, { kind: 'slide' }>
 
 export function StudyPage() {
   const { sessionId } = useParams()
@@ -18,35 +38,50 @@ export function StudyPage() {
   const startRequest = (location.state as { start?: StartRequest } | null)?.start
 
   const [session, setSession] = useState<Session | null>(null)
+  const [courseName, setCourseName] = useState<string | null>(null)
   const [main, setMain] = useState<StudyEvent[]>([])
   const [side, setSide] = useState<StudyEvent[]>([])
   const [busy, setBusy] = useState(false)
   const [sideBusy, setSideBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [text, setText] = useState('')
-  const [sideText, setSideText] = useState('')
-  const [sideOpen, setSideOpen] = useState(false)
-  const [slide, setSlide] = useState<SlideRef | null>(null)
+  const [sideError, setSideError] = useState<string | null>(null)
   const [overrides, setOverrides] = useState<Record<number, string>>({})
+  const [simActions, setSimActions] = useState<SimAction[]>([])
+  const [sideOpen, setSideOpen] = useState(false)
+  // undefined: the newest thread; null: a new thread that has no messages yet
+  const [activeThread, setActiveThread] = useState<number | null | undefined>(undefined)
+  const [slides, setSlides] = useState<SlideItem[]>([])
+  const [wbActive, setWbActive] = useState<string | null>(null)
+  // On narrow screens the workbench is an overlay, so it only opens when asked (or for a new simulation).
+  const overlay = useMedia('(max-width: 1100px)')
+  const [wbWanted, setWbWanted] = useState(() => !window.matchMedia('(max-width: 1100px)').matches)
+  const [wbWide, setWbWide] = useState(false)
+  const [railOpen, setRailOpen] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
   const started = useRef(false)
-  const bottom = useRef<HTMLDivElement>(null)
-  const sideBottom = useRef<HTMLDivElement>(null)
+  const scroller = useRef<HTMLDivElement>(null)
+  const content = useRef<HTMLDivElement>(null)
+  const stick = useRef(true)
 
-  const runStream = useCallback(async (path: string, body: unknown) => {
-    setBusy(true)
-    setError(null)
-    try {
-      await stream(path, body, (e) => {
-        if (e.type === 'end' || e.type === 'awaiting_learner') return
-        setMain((m) => [...m, e])
-      })
-    } catch (e) {
-      setError((e as Error).message)
-    } finally {
-      setBusy(false)
-      api<Session>(`/sessions/${sid}`).then(setSession, () => {})
-    }
-  }, [sid])
+  const runStream = useCallback(
+    async (path: string, body: unknown) => {
+      setBusy(true)
+      setError(null)
+      stick.current = true
+      try {
+        await stream(path, body, (e) => {
+          if (e.type === 'end' || e.type === 'awaiting_learner') return
+          setMain((m) => [...m, e])
+        })
+      } catch (e) {
+        setError((e as Error).message)
+      } finally {
+        setBusy(false)
+        api<Session>(`/sessions/${sid}`).then(setSession, () => {})
+      }
+    },
+    [sid],
+  )
 
   useEffect(() => {
     api<Session>(`/sessions/${sid}`).then(
@@ -54,6 +89,7 @@ export function StudyPage() {
         setSession(s)
         setMain(s.events.filter((e) => e.channel === 'main').map((e) => e.payload))
         setSide(s.events.filter((e) => e.channel === 'side').map((e) => e.payload))
+        api<Course>(`/courses/${s.course_id}`).then((c) => setCourseName(c.name), () => {})
         if (!s.started_at && startRequest && !started.current) {
           started.current = true
           runStream(`/sessions/${sid}/start`, startRequest)
@@ -63,58 +99,107 @@ export function StudyPage() {
     )
   }, [sid, startRequest, runStream])
 
+  const lesson = useMemo(() => (session ? deriveLesson(main, session) : null), [main, session])
+  const threads = useMemo(() => sideThreads(side), [side])
+  const locked = Boolean(lesson?.openCheck)
+  const ended = lesson?.ended ?? false
+
+  // Workbench: simulations from the lesson, plus slides the learner opened from citations.
+  const sims = useMemo(() => lesson?.sims ?? [], [lesson])
+  const items: WorkbenchItem[] = useMemo(
+    () => [...sims.map((sim): WorkbenchItem => ({ key: `sim:${sim.simId}`, kind: 'sim', sim })), ...slides],
+    [sims, slides],
+  )
+  const activeKey = items.some((it) => it.key === wbActive) ? wbActive : (items[items.length - 1]?.key ?? null)
+  const wbOpen = wbWanted && items.length > 0 && !locked
+  const activeSimId = sims.length ? sims[sims.length - 1].simId : null
+  const isSimLocked = useCallback(
+    (sim: SimItem) => !main.slice(sim.at + 1).some((e) => e.type === 'message' && e.role === 'learner'),
+    [main],
+  )
+  const addSimAction = useCallback((a: SimAction) => setSimActions((acts) => [...acts.slice(-49), a]), [])
+
+  // A newly generated simulation opens itself.
+  const simCount = useRef<number | null>(null)
   useEffect(() => {
-    bottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [main, busy])
+    if (!lesson) return
+    if (simCount.current !== null && sims.length > simCount.current) {
+      setWbActive(`sim:${sims[sims.length - 1].simId}`)
+      setWbWanted(true)
+    }
+    simCount.current = sims.length
+  }, [lesson, sims])
+
+  const loaded = session !== null
+  // Keep the newest event in view while the learner is at the bottom, including while
+  // phases collapse and messages rise in.
+  useLayoutEffect(() => {
+    const el = scroller.current
+    const inner = content.current
+    if (!el || !inner) return
+    el.scrollTop = el.scrollHeight
+    const onScroll = () => {
+      stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    }
+    const ro = new ResizeObserver(() => {
+      if (stick.current) el.scrollTop = el.scrollHeight
+    })
+    el.addEventListener('scroll', onScroll, { passive: true })
+    ro.observe(inner)
+    return () => {
+      el.removeEventListener('scroll', onScroll)
+      ro.disconnect()
+    }
+  }, [loaded])
+
+  // After a check, the workbench comes back by itself only where it doesn't cover the lesson.
+  const wasLocked = useRef(locked)
   useEffect(() => {
-    sideBottom.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
-  }, [side, sideOpen])
+    if (wasLocked.current && !locked && overlay) setWbWanted(false)
+    wasLocked.current = locked
+  }, [locked, overlay])
 
-  const ended = Boolean(session?.ended_at) || main.some((e) => e.type === 'session_done')
-  const lastError = main.length > 0 && main[main.length - 1].type === 'error' ? main[main.length - 1] : null
+  useEffect(() => {
+    if (!notice) return
+    const t = setTimeout(() => setNotice(null), 3200)
+    return () => clearTimeout(t)
+  }, [notice])
 
-  // Current concept and phase, derived from the event log.
-  let concept: StudyEvent | null = null
-  let phase: string | null = session?.tutor?.phase ?? null
-  for (const e of main) {
-    if (e.type === 'concept_started') {
-      concept = e
-      phase = e.phase
-    }
-    if (e.type === 'phase') phase = e.phase
-    if (e.type === 'concept_done') phase = 'DONE'
+  function send(text: string) {
+    if ((!text && !simActions.length) || busy || ended) return
+    const events = simActions.length ? simActions : undefined
+    setSimActions([])
+    runStream(`/sessions/${sid}/messages`, { text, sim_events: events })
   }
 
-  function send(e?: FormEvent) {
-    e?.preventDefault()
-    const t = text.trim()
-    if (!t || busy || ended) return
-    setText('')
-    runStream(`/sessions/${sid}/messages`, { text: t })
-  }
-
-  function onKey(e: KeyboardEvent<HTMLTextAreaElement>) {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      send()
-    }
-  }
-
-  async function sendSide(e: FormEvent) {
-    e.preventDefault()
-    const t = sideText.trim()
-    if (!t || sideBusy) return
-    setSideText('')
+  async function sendSide(text: string, thread: number | null) {
+    setSideOpen(true)
+    if (!text) return setActiveThread(null)
     setSideBusy(true)
+    setSideError(null)
+    let current = thread
     try {
-      await stream(`/sessions/${sid}/sidechat`, { text: t }, (ev) => {
-        if (ev.type !== 'end') setSide((s) => [...s, ev])
+      await stream(`/sessions/${sid}/sidechat`, { text, thread: thread ?? undefined }, (ev) => {
+        if (ev.type === 'end') return
+        setSide((s) => [...s, ev])
+        if (current === null && typeof ev.thread === 'number') {
+          current = ev.thread
+          setActiveThread(ev.thread)
+        }
       })
     } catch (err) {
-      setSide((s) => [...s, { type: 'error', message: (err as Error).message }])
+      setSideError(
+        err instanceof ApiError && err.status === 409 ? 'Side chat is paused while a check is open.' : (err as Error).message,
+      )
     } finally {
       setSideBusy(false)
     }
+  }
+
+  function openThread(thread: number | null) {
+    setActiveThread(thread)
+    setSideError(null)
+    setSideOpen(true)
   }
 
   async function override(checkId: number, passed: boolean) {
@@ -122,7 +207,7 @@ export function StudyPage() {
     if (!reason) return
     try {
       const r = await api<{ mastery: string }>(`/checks/${checkId}/override`, { method: 'POST', json: { passed, reason } })
-      setOverrides((o) => ({ ...o, [checkId]: `${passed ? 'Counted as passed' : 'Counted as failed'} · now ${MASTERY_LABEL[r.mastery]}` }))
+      setOverrides((o) => ({ ...o, [checkId]: `Counted as ${passed ? 'passed' : 'failed'} · now ${MASTERY_LABEL[r.mastery]?.toLowerCase()}` }))
     } catch (err) {
       setError((err as Error).message)
     }
@@ -134,232 +219,159 @@ export function StudyPage() {
     setSession(await api<Session>(`/sessions/${sid}`))
   }
 
-  const onCite = (shortName: string, pageNo: number) =>
-    session && setSlide({ courseId: session.course_id, shortName, pageNo })
+  const onCite = useCallback(
+    (shortName: string, pageNo: number) => {
+      if (locked) return setNotice('Slides open again after the check.')
+      const key = `slide:${shortName}:${pageNo}`
+      setSlides((s) => (s.some((x) => x.key === key) ? s : [...s.slice(-5), { key, kind: 'slide', shortName, pageNo }]))
+      setWbActive(key)
+      setWbWanted(true)
+    },
+    [locked],
+  )
 
-  if (!session) return error ? <p className="error-text">{error}</p> : <p className="muted">Loading…</p>
+  const openSim = useCallback((simId: number) => {
+    setWbActive(`sim:${simId}`)
+    setWbWanted(true)
+  }, [])
+
+  if (!session || !lesson) return error ? <p className="error-text content">{error}</p> : <p className="muted content">Loading…</p>
+
+  const lastError = main.length > 0 && main[main.length - 1].type === 'error'
+  const thread =
+    activeThread === null
+      ? null
+      : (threads.find((t) => t.thread === activeThread) ?? (activeThread === undefined ? threads[threads.length - 1] : null) ?? null)
+  const phase = lesson.phase
+  const headLabel = ended ? 'Session finished' : phase ? (phase === 'DONE' ? 'Done' : phaseLabel(phase, session.mode)) : 'Starting'
 
   return (
-    <div className={`study ${sideOpen ? 'with-side' : ''}`}>
-      <div className="study-main">
-        <div className="study-head">
-          <div>
-            <Link to={`/courses/${session.course_id}`} className="muted small">
-              ← Course
-            </Link>
-            <h2>{concept ? concept.name : 'Starting…'}</h2>
-            {concept && (
-              <p className="muted small">
-                Concept {concept.index + 1} of {concept.total} · {session.mode === 'have_to' ? 'Have to study' : 'Want to study'}
-              </p>
+    <div className="study-layout">
+      <LoopRail
+        session={session}
+        courseName={courseName}
+        lesson={lesson}
+        threads={threads}
+        activeThread={thread?.thread ?? null}
+        sideOpen={sideOpen}
+        open={railOpen}
+        onClose={() => setRailOpen(false)}
+        onOpenThread={openThread}
+        onEnd={endSession}
+      />
+      {railOpen && <div className="scrim" onClick={() => setRailOpen(false)} />}
+      {overlay && wbOpen && <div className="scrim wb-scrim" onClick={() => setWbWanted(false)} />}
+
+      <main className="convo">
+        <header className="convo-head">
+          <button className="icon-btn menu-btn" aria-label="Show lesson steps" onClick={() => setRailOpen(true)}>
+            <Menu />
+          </button>
+          <div className="grow">
+            <AnimatePresence mode="wait" initial={false}>
+              <motion.span key={headLabel} className="phase-label" variants={fadeThrough} initial="hidden" animate="shown" exit="gone">
+                {headLabel}
+              </motion.span>
+            </AnimatePresence>
+            <h1>{lesson.concept ? lesson.concept.name : 'Starting…'}</h1>
+          </div>
+          <AnimatePresence>
+            {items.length > 0 && !wbOpen && !locked && (
+              <motion.button
+                className="btn small"
+                variants={fadeThrough}
+                initial="hidden"
+                animate="shown"
+                exit="gone"
+                onClick={() => setWbWanted(true)}
+              >
+                <Panel size={14} /> Workbench
+              </motion.button>
             )}
-          </div>
-          <div className="study-actions">
-            <button className="btn" onClick={() => setSideOpen((o) => !o)}>
-              {sideOpen ? 'Hide side chat' : 'Side chat'}
-            </button>
-            {!ended && (
-              <button className="btn ghost" onClick={endSession}>
-                End session
-              </button>
-            )}
-          </div>
-        </div>
+          </AnimatePresence>
+        </header>
 
-        {phase && <PhaseBar phase={phase} />}
-
-        <div className="transcript" aria-live="polite">
-          {main.map((e, i) => (
-            <EventView key={i} e={e} onCite={onCite} onOverride={override} overrideNote={overrides[e.check_id]} />
-          ))}
-          {busy && (
-            <div className="typing" aria-label="Tutor is thinking">
-              <span />
-              <span />
-              <span />
-            </div>
-          )}
-          {lastError && !busy && (
-            <div className="retry-row">
-              <button className="btn" onClick={() => runStream(`/sessions/${sid}/retry`, undefined)}>
-                Retry last turn
-              </button>
-            </div>
-          )}
-          {error && <p className="error-text">{error}</p>}
-          <div ref={bottom} />
-        </div>
-
-        {ended ? (
-          <div className="session-end card">
-            <strong>Session finished.</strong>{' '}
-            <Link to={`/courses/${session.course_id}?tab=progress`}>See your progress</Link>
-          </div>
-        ) : (
-          <form className="composer" onSubmit={send}>
-            <textarea
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-              onKeyDown={onKey}
-              placeholder={busy ? 'Waiting for the tutor…' : 'Your answer… (Enter to send, Shift+Enter for a new line)'}
-              rows={3}
-              disabled={!session.started_at && !busy}
-            />
-            <button className="btn primary" disabled={busy || !text.trim()}>
-              Send
-            </button>
-          </form>
-        )}
-      </div>
-
-      {sideOpen && (
-        <aside className="side-chat">
-          <div className="side-head">
-            <strong>Side chat</strong>
-            <span className="muted small">Quick questions. Doesn't affect the lesson.</span>
-          </div>
-          <div className="side-log">
-            {side.length === 0 && <p className="muted small">Ask anything without derailing the main thread.</p>}
-            {side.map((e, i) =>
-              e.type === 'message' ? (
-                <div key={i} className={`bubble ${e.role === 'learner' ? 'learner' : 'tutor'} small`}>
-                  <Markdown text={e.text} onCite={onCite} />
+        <div className="convo-scroll" ref={scroller}>
+          <div ref={content}>
+            <Transcript lesson={lesson} onCite={onCite} onOverride={override} onOpenSim={openSim} overrides={overrides} />
+            <div className="transcript" style={{ paddingTop: 0 }}>
+              <AnimatePresence>
+                {busy && (
+                  <motion.div key="dots" className="dots" aria-label="Tutor is thinking" variants={fadeThrough} initial="hidden" animate="shown" exit="gone">
+                    <span />
+                    <span />
+                    <span />
+                  </motion.div>
+                )}
+              </AnimatePresence>
+              {lastError && !busy && (
+                <div className="retry-row">
+                  <button className="btn" onClick={() => runStream(`/sessions/${sid}/retry`, undefined)}>
+                    Retry last turn
+                  </button>
                 </div>
-              ) : e.type === 'tangent' ? (
-                <p key={i} className="note small">Saved for later: {e.text}</p>
-              ) : e.type === 'sources' ? (
-                <Sources key={i} sources={e.sources} />
-              ) : e.type === 'error' ? (
-                <p key={i} className="error-text small">{e.message}</p>
-              ) : null,
-            )}
-            {sideBusy && <p className="muted small">Thinking…</p>}
-            <div ref={sideBottom} />
-          </div>
-          <form className="side-composer" onSubmit={sendSide}>
-            <input value={sideText} onChange={(e) => setSideText(e.target.value)} placeholder="Quick question…" />
-            <button className="btn" disabled={sideBusy || !sideText.trim()}>
-              Ask
-            </button>
-          </form>
-        </aside>
-      )}
-
-      <SlideViewer slide={slide} onClose={() => setSlide(null)} />
-    </div>
-  )
-}
-
-function PhaseBar({ phase }: { phase: string }) {
-  const special = phase === 'PREREQ_CHECK' || phase === 'DIAGNOSE' || phase === 'MAKE_SOMETHING'
-  return (
-    <ol className="phase-bar" aria-label="Lesson progress">
-      {special && <li className="on special">{PHASE_LABEL[phase]}</li>}
-      {PHASE_ORDER.map((p) => (
-        <li key={p} className={p === phase ? 'on' : ''}>
-          {PHASE_LABEL[p]}
-        </li>
-      ))}
-    </ol>
-  )
-}
-
-function Sources({ sources }: { sources: { url: string; title: string | null }[] }) {
-  return (
-    <div className="sources small">
-      Sources:{' '}
-      {sources.map((s, i) => (
-        <span key={s.url}>
-          {i > 0 && ' · '}
-          <a href={s.url} target="_blank" rel="noreferrer">
-            {s.title || new URL(s.url).hostname}
-          </a>
-        </span>
-      ))}
-    </div>
-  )
-}
-
-function EventView({
-  e,
-  onCite,
-  onOverride,
-  overrideNote,
-}: {
-  e: StudyEvent
-  onCite: (s: string, p: number) => void
-  onOverride: (checkId: number, passed: boolean) => void
-  overrideNote?: string
-}) {
-  switch (e.type) {
-    case 'concept_started':
-      return (
-        <div className="divider">
-          <span>
-            {e.name}
-            {e.style === 'worked_example' && ' · worked examples first'}
-            {e.style === 'diagnose_prereqs_first' && ' · quick background check first'}
-          </span>
-        </div>
-      )
-    case 'message':
-      return (
-        <div className={`bubble ${e.role === 'learner' ? 'learner' : 'tutor'}`}>
-          {e.role === 'learner' ? <p className="pre">{e.text}</p> : <Markdown text={e.text} onCite={onCite} />}
-        </div>
-      )
-    case 'check_started':
-      return (
-        <div className="check-card">
-          <span className="label">{e.kind === 'diagnostic' ? `Background check · ${e.concept}` : e.kind === 'quiz' ? 'Check' : 'Explain it back'}</span>
-          <Markdown text={e.question} />
-        </div>
-      )
-    case 'check_result': {
-      const cls = e.passed ? 'pass' : e.final ? 'fail' : 'retry'
-      return (
-        <div className={`result-card ${cls}`}>
-          <div>
-            <strong>{e.passed ? 'Passed' : e.final ? 'Not yet' : 'Not quite — one more try'}</strong>
-            <span className="muted small"> · score {Math.round(e.score * 100)}%</span>
-            {e.failure_type && <span className="muted small"> · {FAILURE_LABEL[e.failure_type] ?? e.failure_type}</span>}
-          </div>
-          {e.final && (
-            <div className="small">
-              {e.concept}: <strong>{MASTERY_LABEL[e.mastery]}</strong>
-              {e.due_at && <span className="muted"> · review {relativeDue(e.due_at)}</span>}{' '}
-              {overrideNote ? (
-                <span className="muted">· {overrideNote}</span>
-              ) : (
-                <button className="btn link small" onClick={() => onOverride(e.check_id, !e.passed)}>
-                  Disagree? Count as {e.passed ? 'failed' : 'passed'}
-                </button>
               )}
+              {error && <p className="error-text">{error}</p>}
             </div>
+          </div>
+        </div>
+
+        <div className="convo-foot">
+          <AnimatePresence>
+            {notice && (
+              <motion.div key={notice} className="toast" role="status" variants={rise} initial="hidden" animate="shown" exit="gone">
+                {notice}
+              </motion.div>
+            )}
+          </AnimatePresence>
+          {ended ? (
+            <motion.div className="session-end card" variants={rise} initial="hidden" animate="shown">
+              <strong>Session finished.</strong>
+              <Link to={`/courses/${session.course_id}?tab=progress`}>See your progress</Link>
+            </motion.div>
+          ) : (
+            <>
+              <SideChatStack
+                thread={thread}
+                open={sideOpen}
+                locked={locked}
+                busy={sideBusy}
+                hasThreads={threads.length > 0}
+                error={sideError}
+                onToggle={() => setSideOpen((o) => !o)}
+                onSend={(text) => sendSide(text, thread?.thread ?? null)}
+                onCite={onCite}
+              />
+              <Composer
+                check={lesson.openCheck}
+                busy={busy}
+                disabled={!session.started_at && !busy}
+                simActions={simActions.length}
+                onSend={send}
+                onShareSim={() => send('')}
+                onClearSim={() => setSimActions([])}
+                onSide={(text) => sendSide(text, null)}
+                onNotice={setNotice}
+              />
+            </>
           )}
         </div>
-      )
-    }
-    case 'phase':
-      return <p className="phase-note">→ {PHASE_LABEL[e.phase] ?? e.phase}</p>
-    case 'tangent':
-      return <p className="note small">Saved for later: {e.text}</p>
-    case 'sources':
-      return <Sources sources={e.sources} />
-    case 'concept_done':
-      return (
-        <div className="divider done">
-          <span>
-            Finished · {MASTERY_LABEL[e.mastery]}
-            {e.due_at ? ` · next review ${relativeDue(e.due_at)}` : ''}
-          </span>
-        </div>
-      )
-    case 'session_done':
-      return null
-    case 'error':
-      return <p className="error-text small">Something went wrong: {e.message}</p>
-    default:
-      return null
-  }
+      </main>
+
+      <Workbench
+        courseId={session.course_id}
+        items={items}
+        active={activeKey}
+        open={wbOpen}
+        wide={wbWide}
+        activeSimId={activeSimId}
+        isSimLocked={isSimLocked}
+        onSimAction={addSimAction}
+        onSelect={setWbActive}
+        onCloseItem={(key) => setSlides((s) => s.filter((x) => x.key !== key))}
+        onClose={() => setWbWanted(false)}
+        onToggleWide={() => setWbWide((w) => !w)}
+      />
+    </div>
+  )
 }
