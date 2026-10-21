@@ -1,23 +1,26 @@
-import { useEffect, useState } from 'react'
-import { api } from '../api'
+import { useEffect } from 'react'
 import type { Page } from '../types'
+import { useSlide, type SlideRef } from './useSlide'
 
-export type SlideRef = { pageId: number } | { courseId: number; shortName: string; pageNo: number }
+export type { SlideRef }
+
+export function SlideContent({ page, error }: { page: Page | null; error: string | null }) {
+  if (error) return <p className="error-text">{error}</p>
+  if (!page) return <p className="muted small">Loading…</p>
+  return (
+    <>
+      <img className="slide-img" src={page.image_url} alt={page.label} />
+      {page.figure_description && (
+        <p className="muted small">
+          <strong>Figure (as the tutor sees it):</strong> {page.figure_description}
+        </p>
+      )}
+    </>
+  )
+}
 
 export function SlideViewer({ slide, onClose }: { slide: SlideRef | null; onClose: () => void }) {
-  const [page, setPage] = useState<Page | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (!slide) return
-    setPage(null)
-    setError(null)
-    const path =
-      'pageId' in slide
-        ? `/pages/${slide.pageId}`
-        : `/courses/${slide.courseId}/pages/lookup?short_name=${encodeURIComponent(slide.shortName)}&page_no=${slide.pageNo}`
-    api<Page>(path).then(setPage, (e) => setError(e.message))
-  }, [slide])
+  const { page, error } = useSlide(slide)
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose()
@@ -35,17 +38,7 @@ export function SlideViewer({ slide, onClose }: { slide: SlideRef | null; onClos
             Close
           </button>
         </div>
-        {error && <p className="error-text">{error}</p>}
-        {page && (
-          <>
-            <img src={page.image_url} alt={page.label} />
-            {page.figure_description && (
-              <p className="muted small">
-                <strong>Figure (as the tutor sees it):</strong> {page.figure_description}
-              </p>
-            )}
-          </>
-        )}
+        <SlideContent page={page} error={error} />
       </div>
     </div>
   )
