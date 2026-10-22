@@ -4,10 +4,12 @@ from types import SimpleNamespace
 import pytest
 
 from feynman.db import repo
+import feynman.llm.client as client_mod
+from feynman.llm import scope
 from feynman.llm.client import GeminiClient, _usage_from
 from feynman.llm.log import db_call_logger
 from feynman.llm.pricing import cost_usd
-from feynman.llm.types import Message, Part, Usage
+from feynman.llm.types import InlineImage, Message, Part, ToolSpec, Usage
 
 OCT = datetime(2026, 10, 21, tzinfo=timezone.utc)
 JAN = datetime(2027, 1, 2, tzinfo=timezone.utc)
@@ -121,3 +123,50 @@ def test_logger_stores_tokens_and_cost(deps, conn):
     assert (tutor["calls"], tutor["errors"], tutor["unpriced"]) == (2, 1, 0)
     assert summary[("x", "unknown-model")]["unpriced"] == 1
 
+
+def test_payload_keeps_exact_request_and_response(deps, conn, monkeypatch):
+    client = GeminiClient("key", on_call=db_call_logger(deps.settings.db_path), thinking_levels={"describe": "low"})
+    monkeypatch.setattr(
+        client._client.models,
+        "generate_content",
+        lambda **kw: gemini_response(prompt_token_count=10, candidates_token_count=2, thoughts_token_count=5),
+    )
+    tool = ToolSpec(name="search_course", description="d", parameters={"type": "object", "properties": {}})
+    msg = Message(role="user", parts=[Part(text="what is on this slide?"), Part(image=InlineImage(path="/tmp/p1.png"))])
+    monkeypatch.setattr(client_mod, "_to_gemini_content", lambda m: m)  # don't read the image file
+    with scope.llm_scope(session_id=7, concept_id=3):
+        client.generate(purpose="describe", model="gemini-3.8-flash", system="You describe figures.", messages=[msg], tools=[tool])
+
+    call = repo.get_llm_call(conn, conn.execute("SELECT MAX(id) FROM llm_calls").fetchone()[0])
+    assert (call["session_id"], call["concept_id"], call["thinking_tokens"]) == (7, 3, 5)
+    req = call["request"]
+    assert req["system"] == "You describe figures."
+    assert req["thinking_level"] == "low"
+    assert [t["name"] for t in req["tools"]] == ["search_course"]
+    assert req["messages"][0]["parts"][1]["image"] == {"mime_type": "image/png", "path": "/tmp/p1.png"}
+    assert call["response"]["message"]["parts"][0]["text"] == "ok"
+
+
+def test_failed_request_keeps_request_without_response(deps, conn):
+    log = db_call_logger(deps.settings.db_path)
+    log({"purpose": "judge", "model": "gemini-3.8-flash", "latency_ms": 1, "error": "500", "request": {"system": "s"}})
+    log({"purpose": "judge", "model": "gemini-3.8-flash", "latency_ms": 1, "error": None})  # no payload given
+    first, second = repo.list_llm_calls(conn)[::-1]
+    assert repo.get_llm_call(conn, first["id"])["request"] == {"system": "s"}
+    assert repo.get_llm_call(conn, first["id"])["response"] is None
+    assert repo.get_llm_call(conn, second["id"])["request"] is None
+    assert first["session_id"] is None
+
+
+def test_usage_summary_for_one_session(deps, conn):
+    log = db_call_logger(deps.settings.db_path)
+    base = {"model": "gemini-3.5-flash-lite", "input_tokens": 100, "output_tokens": 10, "latency_ms": 1, "error": None}
+    with scope.llm_scope(session_id=1):
+        log({**base, "purpose": "sidechat"})
+        with scope.llm_scope(session_id=2, concept_id=9):
+            log({**base, "purpose": "tutor"})
+        log({**base, "purpose": "sidechat"})
+    log({**base, "purpose": "extract"})
+    assert [(r["purpose"], r["calls"]) for r in repo.usage_summary(conn, 1)] == [("sidechat", 2)]
+    assert [(r["purpose"], r["calls"]) for r in repo.usage_summary(conn, 2)] == [("tutor", 1)]
+    assert sum(r["calls"] for r in repo.usage_summary(conn)) == 4

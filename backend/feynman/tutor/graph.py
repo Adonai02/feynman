@@ -18,6 +18,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.types import interrupt
 
 from feynman.deps import Deps
+from feynman.llm.scope import llm_scope
 from feynman.llm.types import FunctionResponse, Message, Part
 from feynman.tutor import phases
 from feynman.tutor.prompt import build_system_prompt
@@ -63,13 +64,14 @@ def build_tutor_graph(deps: Deps, checkpointer):
         finally:
             conn.close()
         messages = [Message.model_validate(m) for m in state["messages"]]
-        resp = deps.llm.generate(
-            purpose="tutor",
-            model=deps.settings.tutor_model,
-            system=system,
-            messages=messages,
-            tools=TUTOR_TOOLS,
-        )
+        with llm_scope(state["session_id"], state["concept_id"]):
+            resp = deps.llm.generate(
+                purpose="tutor",
+                model=deps.settings.tutor_model,
+                system=system,
+                messages=messages,
+                tools=TUTOR_TOOLS,
+            )
         msg = resp.message.model_dump(mode="json")
         msg["source"] = "model"
         text = resp.text.strip()
@@ -94,7 +96,9 @@ def build_tutor_graph(deps: Deps, checkpointer):
                 result = {"error": f"Unknown tool {call.name}"}
             else:
                 try:
-                    out = TUTOR_IMPL[call.name](deps, working, call.args)
+                    # Tools call the judge, check generation and web search synchronously.
+                    with llm_scope(state["session_id"], state["concept_id"]):
+                        out = TUTOR_IMPL[call.name](deps, working, call.args)
                 except Exception as e:  # report tool failures to the model instead of crashing the turn
                     out = None
                     result = {"error": f"{type(e).__name__}: {e}"}

@@ -10,6 +10,7 @@ from typing import Iterator
 from feynman.db import repo
 from feynman.db.conn import now_iso
 from feynman.deps import Deps
+from feynman.llm.scope import llm_scope
 from feynman.llm.types import FunctionResponse, Message, Part
 from feynman.tutor.tools import SIDECHAT_IMPL, SIDECHAT_TOOLS
 
@@ -60,13 +61,14 @@ def side_chat(deps: Deps, session_id: int, text: str, thread: int | None = None)
 
     system = SYSTEM.format(concept=concept_name, course=course["name"])
     for _ in range(MAX_ROUNDS):
-        resp = deps.llm.generate(
-            purpose="sidechat",
-            model=deps.settings.cheap_model,
-            system=system,
-            messages=history + new_messages,
-            tools=SIDECHAT_TOOLS,
-        )
+        with llm_scope(session_id):  # never around a yield: the scope would not survive it
+            resp = deps.llm.generate(
+                purpose="sidechat",
+                model=deps.settings.cheap_model,
+                system=system,
+                messages=history + new_messages,
+                tools=SIDECHAT_TOOLS,
+            )
         new_messages.append(resp.message)
         if resp.text.strip():
             ev = {"type": "message", "role": "assistant", "text": resp.text.strip(), "thread": thread}
@@ -81,7 +83,8 @@ def side_chat(deps: Deps, session_id: int, text: str, thread: int | None = None)
                 result = {"error": f"Unknown tool {call.name}"}
             else:
                 try:
-                    out = impl(deps, state, call.args)
+                    with llm_scope(session_id):
+                        out = impl(deps, state, call.args)
                     result = out.response
                     for ev in out.events:
                         ev = {**ev, "thread": thread}

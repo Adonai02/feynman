@@ -106,6 +106,16 @@ class GeminiClient:
             config.thinking_config = types.ThinkingConfig(thinking_level=thinking_level.upper())
 
         contents = [_to_gemini_content(m) for m in messages]
+        # Logged with the call so any request can be inspected or replayed later.
+        request = {
+            "system": system,
+            "messages": [m.model_dump(mode="json") for m in messages],
+            "tools": [t.model_dump(mode="json") for t in tools or []],
+            "response_schema": response_schema.model_json_schema() if response_schema is not None else None,
+            "google_search": google_search,
+            "temperature": temperature,
+            "thinking_level": thinking_level,
+        }
 
         start = time.monotonic()
         last_error: Exception | None = None
@@ -118,18 +128,30 @@ class GeminiClient:
                 if getattr(e, "code", None) in self.RETRYABLE and attempt < self._max_retries:
                     time.sleep(min(2**attempt, 20))
                     continue
-                self._log(purpose, model, None, thinking_level, start, str(e))
+                self._log(purpose, model, None, thinking_level, start, str(e), request, None)
                 raise LLMError(f"{purpose}: Gemini API error: {e}") from e
         else:  # pragma: no cover
             raise LLMError(str(last_error))
 
         usage = _usage_from(resp)
-        self._log(purpose, model, usage, thinking_level, start, None)
-
-        if not resp.candidates or resp.candidates[0].content is None:
+        candidate = resp.candidates[0] if resp.candidates else None
+        if candidate is None or candidate.content is None:
+            response = {
+                "message": None,
+                "prompt_feedback": str(resp.prompt_feedback),
+                "finish_reason": _finish_reason(candidate),
+            }
+            self._log(purpose, model, usage, thinking_level, start, None, request, response)
             raise LLMError(f"{purpose}: empty response (finish/prompt feedback: {resp.prompt_feedback})")
-        candidate = resp.candidates[0]
         message = _from_gemini_content(candidate.content)
+        sources = _sources_from(candidate)
+        response = {
+            "message": message.model_dump(mode="json"),
+            "sources": [s.model_dump(mode="json") for s in sources],
+            "finish_reason": _finish_reason(candidate),
+        }
+        # Logged before parsing, so a structured-output failure keeps the raw text that caused it.
+        self._log(purpose, model, usage, thinking_level, start, None, request, response)
 
         parsed = None
         if response_schema is not None:
@@ -137,13 +159,6 @@ class GeminiClient:
                 parsed = response_schema.model_validate_json(message.text)
             except Exception as e:
                 raise LLMError(f"{purpose}: could not parse structured output: {e}\n{message.text[:500]}") from e
-
-        sources: list[Source] = []
-        gm = candidate.grounding_metadata
-        if gm and gm.grounding_chunks:
-            for chunk in gm.grounding_chunks:
-                if chunk.web and chunk.web.uri:
-                    sources.append(Source(url=chunk.web.uri, title=chunk.web.title))
 
         return LLMResponse(message=message, parsed=parsed, sources=sources, usage=usage)
 
@@ -155,6 +170,8 @@ class GeminiClient:
         thinking_level: str | None,
         start: float,
         error: str | None,
+        request: dict,
+        response: dict | None,
     ) -> None:
         if self._on_call is None:
             return
@@ -166,8 +183,25 @@ class GeminiClient:
                 "thinking_level": thinking_level,
                 "latency_ms": int((time.monotonic() - start) * 1000),
                 "error": error,
+                "request": request,
+                "response": response,
             }
         )
+
+
+def _sources_from(candidate) -> list[Source]:
+    sources: list[Source] = []
+    gm = candidate.grounding_metadata
+    if gm and gm.grounding_chunks:
+        for chunk in gm.grounding_chunks:
+            if chunk.web and chunk.web.uri:
+                sources.append(Source(url=chunk.web.uri, title=chunk.web.title))
+    return sources
+
+
+def _finish_reason(candidate) -> str | None:
+    reason = getattr(candidate, "finish_reason", None) if candidate is not None else None
+    return getattr(reason, "value", reason) if reason is not None else None
 
 
 def _usage_from(resp) -> Usage:

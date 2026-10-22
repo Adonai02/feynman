@@ -118,6 +118,15 @@ def get_session(session_id: int):
     return session
 
 
+@router.get("/sessions/{session_id}/usage")
+def session_usage(session_id: int):
+    conn = get_deps().db()
+    try:
+        return repo.usage_summary(conn, session_id)
+    finally:
+        conn.close()
+
+
 @router.get("/courses/{course_id}/sessions")
 def list_sessions(course_id: int):
     conn = get_deps().db()

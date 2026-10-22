@@ -316,9 +316,10 @@ def log_tangent(conn: sqlite3.Connection, session_id: int | None, course_id: int
 
 # ---------- llm usage ----------
 
-def usage_summary(conn: sqlite3.Connection) -> list[dict]:
-    """Calls, tokens and cost per purpose and model. `unpriced` counts rows with unknown cost
-    (logged before thinking tokens were recorded, or a model missing from llm/pricing.py)."""
+def usage_summary(conn: sqlite3.Connection, session_id: int | None = None) -> list[dict]:
+    """Calls, tokens and cost per purpose and model, optionally for one session. `unpriced` counts rows
+    with unknown cost (logged before thinking tokens were recorded, or a model missing from llm/pricing.py)."""
+    where, params = ("WHERE session_id = ?", (session_id,)) if session_id is not None else ("", ())
     return _rows(
         conn.execute(
             "SELECT purpose, model, COUNT(*) AS calls,"
@@ -326,7 +327,8 @@ def usage_summary(conn: sqlite3.Connection) -> list[dict]:
             " COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens, COALESCE(SUM(cached_tokens), 0) AS cached_tokens,"
             " COALESCE(SUM(search_queries), 0) AS search_queries, COALESCE(SUM(cost_usd), 0) AS cost_usd,"
             " SUM(cost_usd IS NULL) AS unpriced, SUM(error IS NOT NULL) AS errors"
-            " FROM llm_calls GROUP BY purpose, model ORDER BY cost_usd DESC, calls DESC"
+            f" FROM llm_calls {where} GROUP BY purpose, model ORDER BY cost_usd DESC, calls DESC",
+            params,
         )
     )
 
@@ -337,3 +339,37 @@ def search_queries_this_month(conn: sqlite3.Connection) -> int:
     return conn.execute(
         "SELECT COALESCE(SUM(search_queries), 0) FROM llm_calls WHERE substr(created_at, 1, 7) = ?", (month,)
     ).fetchone()[0]
+
+
+def list_llm_calls(
+    conn: sqlite3.Connection, session_id: int | None = None, purpose: str | None = None, limit: int = 20
+) -> list[dict]:
+    """Most recent calls first."""
+    clauses, params = [], []
+    if session_id is not None:
+        clauses.append("session_id = ?")
+        params.append(session_id)
+    if purpose is not None:
+        clauses.append("purpose = ?")
+        params.append(purpose)
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    return _rows(
+        conn.execute(f"SELECT * FROM llm_calls {where} ORDER BY id DESC LIMIT ?", (*params, limit))
+    )
+
+
+def get_llm_call(conn: sqlite3.Connection, call_id: int) -> dict | None:
+    """The call row plus its `request` and `response` (None when not logged, e.g. before migration 005)."""
+    call = _row(
+        conn.execute(
+            "SELECT c.*, p.request_json, p.response_json FROM llm_calls c"
+            " LEFT JOIN llm_payloads p ON p.call_id = c.id WHERE c.id = ?",
+            (call_id,),
+        ).fetchone()
+    )
+    if call is None:
+        return None
+    for key in ("request", "response"):
+        raw = call.pop(f"{key}_json")
+        call[key] = json.loads(raw) if raw else None
+    return call

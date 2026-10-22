@@ -14,7 +14,7 @@ backend/
   feynman/
     config.py          Settings from .env (model ids, data dir, thresholds)
     deps.py            Deps: settings + DB connection factory + LLM client; get_deps()/set_deps()
-    cli.py             `python -m feynman.cli ingest|usage|sims suggest|sims build`
+    cli.py             `python -m feynman.cli ingest|usage|calls list|calls show|sims suggest|sims build`
     db/                conn.py (connect, migrate), repo.py (data access), migrations/*.sql
     llm/               types.py (provider-neutral messages), client.py (GeminiClient), fake.py (FakeLLM), log.py, pricing.py
     prompts/           *.md prompt templates ($placeholders) + load_prompt()
@@ -65,6 +65,8 @@ Every unit of work (request, background task, tool call) opens its own SQLite co
   - Structured output: pass a pydantic model as `response_schema`; the parsed object is in `resp.parsed`.
   - **Thought signatures:** Gemini 3 returns opaque signatures on parts; they are stored (base64) on `Part.thought_signature` and replayed unchanged. Always append the model's full returned message to history.
   - Retries 429/5xx with backoff. Every call is logged to `llm_calls` for cost tracking (`make usage`): purpose, model, input / output / thinking / cached / tool-prompt tokens, search queries, thinking level, latency, error and `cost_usd`. Thinking tokens are billed as output but are not in `candidates_token_count`, so they are logged separately. `db_call_logger` computes `cost_usd` when the call is logged, from the price table in `pricing.py` (update it when prices change; past rows keep their cost). A model missing from the table gets `NULL`, never a guess, and so do rows logged before migration 004. Grounding searches are billed per query (5,000 free per month), so they are counted rather than priced per call.
+  - **Raw payloads:** the exact request (system prompt, messages with thought signatures, tool specs, response schema, search flag, temperature, thinking level; images as file paths, not bytes) and response (message, sources, finish reason; `NULL` when the request failed) of every call go to `llm_payloads`, written in the same transaction as the `llm_calls` row. The response is logged before structured output is parsed, so a parse failure keeps the text that caused it. Read them with `python -m feynman.cli calls list [--session N] [--purpose P]` and `calls show ID [--json]`.
+- `scope.py`: `llm_scope(session_id, concept_id)` tags calls with the study session and concept (`llm_calls.session_id/concept_id`), read by `db_call_logger`. It is a context variable, so it is set only around synchronous code with no `yield` inside: the tutor graph's `tutor` and `tools` nodes, each side-chat model call and tool call, and a simulation build. Ingest, extraction and open-topic drafting stay unscoped.
 - `fake.py`: `FakeLLM` for tests: `queue(purpose, text=…, calls=[(name, args)], parsed=…)` or `handle(purpose, fn)`. Raises if a purpose has no scripted reply.
 
 Model roles (`config.py`, overridable in `.env`):
@@ -102,7 +104,7 @@ Citations are `[<short_name> p.<n>]`, where `short_name` is the leading token of
 
 ## 5. Learner model (`learner/`, `db/migrations/001_init.sql`)
 
-Main tables: `courses`, `documents`, `pages` (+ `pages_fts`), `harvested_questions`, `concepts`, `concept_pages`, `concept_sources`, `prerequisites`, `external_prereqs`, `concept_state`, `rubrics`, `checks`, `errors`, `router_log`, `sessions`, `session_events`, `sidechat_messages`, `tangents`, `llm_calls`, `simulations` (migration `002_simulations.sql`, which also adds `concepts.sim_idea` and `router_log.simulation_used`). Migration `003_sidechat_threads.sql` adds `sidechat_messages.thread`. Migration `004_llm_cost.sql` adds the token, thinking-level and cost columns to `llm_calls`.
+Main tables: `courses`, `documents`, `pages` (+ `pages_fts`), `harvested_questions`, `concepts`, `concept_pages`, `concept_sources`, `prerequisites`, `external_prereqs`, `concept_state`, `rubrics`, `checks`, `errors`, `router_log`, `sessions`, `session_events`, `sidechat_messages`, `tangents`, `llm_calls`, `simulations` (migration `002_simulations.sql`, which also adds `concepts.sim_idea` and `router_log.simulation_used`). Migration `003_sidechat_threads.sql` adds `sidechat_messages.thread`. Migration `004_llm_cost.sql` adds the token, thinking-level and cost columns to `llm_calls`; `005_llm_payloads.sql` adds `llm_payloads` and `llm_calls.session_id/concept_id`.
 
 ### Mastery (`mastery.py`) — the only writer of `concept_state.mastery`
 
@@ -249,6 +251,7 @@ All under `/api`. Streaming endpoints return `text/event-stream` (`data: {json}`
 | GET | `/simulations/{id}/html` | The generated page, with a strict CSP; loaded by a sandboxed iframe |
 | GET | `/concepts/{id}/simulation` | Status, idea, meta, rungs used |
 | GET | `/usage` | LLM calls, tokens and cost by purpose and model (`repo.usage_summary`) |
+| GET | `/sessions/{id}/usage` | The same for one study session |
 
 **Event types** (main channel unless noted): `concept_started {concept_id, name, index, total, style, phase}`, `message {role: tutor|learner|assistant, text}`, `phase {phase, reason}`, `check_started {kind, question, concept}`, `check_result {check_id, concept, kind, passed, final, score, attempt_no, mastery, due_at, failure_type}`, `sources {sources}`, `tangent {text}`, `simulation {sim_id, concept, title, prediction_prompt}`, `sim_report {count}`, `concept_done {concept_id, mastery, due_at}`, `session_done`, `error {message, retryable?}`; stream-only: `awaiting_learner`, `end`. The side chat uses `message`, `sources`, `tangent`, `error`, each with `thread`.
 

@@ -1,12 +1,15 @@
 """Command line helpers.
 
     uv run python -m feynman.cli ingest --course "Planning, Search & Reasoning" --exam 2026-10-12 slides/*.pdf
-    uv run python -m feynman.cli usage
+    uv run python -m feynman.cli usage [--session 5]
+    uv run python -m feynman.cli calls list --session 5
+    uv run python -m feynman.cli calls show 42
     uv run python -m feynman.cli sims suggest --course 1
     uv run python -m feynman.cli sims build --concept 7 --out /tmp/sim.html
 """
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -44,10 +47,10 @@ def cmd_ingest(args: argparse.Namespace) -> int:
     return 0
 
 
-def cmd_usage(_args: argparse.Namespace) -> int:
+def cmd_usage(args: argparse.Namespace) -> int:
     conn = get_deps().db()
     try:
-        rows = repo.usage_summary(conn)
+        rows = repo.usage_summary(conn, args.session)
         searches = repo.search_queries_this_month(conn)
     finally:
         conn.close()
@@ -74,6 +77,74 @@ def cmd_usage(_args: argparse.Namespace) -> int:
             f"{unpriced} calls have no cost: logged before thinking tokens were recorded,"
             " or their model is missing from feynman/llm/pricing.py"
         )
+    return 0
+
+
+def cmd_calls_list(args: argparse.Namespace) -> int:
+    conn = get_deps().db()
+    try:
+        rows = repo.list_llm_calls(conn, args.session, args.purpose, args.limit)
+    finally:
+        conn.close()
+    print(f"{'id':>6} {'time':19} {'purpose':14} {'model':24} {'in':>7} {'out':>6} {'think':>6} {'cost $':>8} {'session':>7}")
+    for r in rows:
+        cost = f"{r['cost_usd']:8.4f}" if r["cost_usd"] is not None else f"{'?':>8}"
+        print(
+            f"{r['id']:6} {r['created_at'][:19]:19} {r['purpose']:14} {r['model'][:24]:24} {r['input_tokens'] or 0:7}"
+            f" {r['output_tokens'] or 0:6} {r['thinking_tokens'] or 0:6} {cost} {r['session_id'] or '-':>7}"
+            + (f"  error: {r['error'][:60]}" if r["error"] else "")
+        )
+    return 0
+
+
+def _show_message(m: dict) -> None:
+    print(f"--- {m['role']}")
+    for p in m["parts"]:
+        if p.get("thought"):
+            continue
+        if p.get("function_call"):
+            print(f"[call] {p['function_call']['name']}({json.dumps(p['function_call']['args'], ensure_ascii=False)})")
+        elif p.get("function_response"):
+            fr = p["function_response"]
+            print(f"[result] {fr['name']}: {json.dumps(fr['response'], ensure_ascii=False)[:2000]}")
+        elif p.get("image"):
+            print(f"[image] {p['image']['path']}")
+        elif p.get("text"):
+            print(p["text"])
+
+
+def cmd_calls_show(args: argparse.Namespace) -> int:
+    conn = get_deps().db()
+    try:
+        call = repo.get_llm_call(conn, args.id)
+    finally:
+        conn.close()
+    if call is None:
+        print("No such call.")
+        return 1
+    if args.json:
+        print(json.dumps(call, indent=2, ensure_ascii=False))
+        return 0
+    req, resp = call.pop("request"), call.pop("response")
+    print(" ".join(f"{k}={round(v, 6) if isinstance(v, float) else v}" for k, v in call.items() if v is not None))
+    if req is None:
+        print("\n(no payload: logged before raw requests were kept)")
+        return 0
+    tools = ", ".join(t["name"] for t in req["tools"]) or "-"
+    print(f"\n=== request (tools: {tools}; google_search: {req['google_search']})")
+    if req["system"]:
+        print(f"--- system\n{req['system']}")
+    for m in req["messages"]:
+        _show_message(m)
+    print("\n=== response")
+    if resp is None:
+        print("(none: the request failed)")
+    elif resp["message"] is None:
+        print(f"(empty; finish reason {resp.get('finish_reason')}, prompt feedback {resp.get('prompt_feedback')})")
+    else:
+        _show_message(resp["message"])
+        for s in resp.get("sources", []):
+            print(f"[source] {s['url']}")
     return 0
 
 
@@ -128,7 +199,19 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("pdfs", nargs="+")
     p.set_defaults(fn=cmd_ingest)
     u = sub.add_parser("usage", help="LLM calls, tokens and cost by purpose")
+    u.add_argument("--session", type=int, help="Only this study session")
     u.set_defaults(fn=cmd_usage)
+    calls = sub.add_parser("calls", help="Logged LLM calls with their exact requests and responses")
+    calls_sub = calls.add_subparsers(dest="calls_cmd", required=True)
+    p = calls_sub.add_parser("list", help="Most recent calls first")
+    p.add_argument("--session", type=int)
+    p.add_argument("--purpose")
+    p.add_argument("--limit", type=int, default=20)
+    p.set_defaults(fn=cmd_calls_list)
+    p = calls_sub.add_parser("show", help="One call's request and response")
+    p.add_argument("id", type=int)
+    p.add_argument("--json", action="store_true", help="Raw payload instead of the readable view")
+    p.set_defaults(fn=cmd_calls_show)
     sims = sub.add_parser("sims", help="Interactive simulations")
     sims_sub = sims.add_subparsers(dest="sims_cmd", required=True)
     p = sims_sub.add_parser("suggest", help="Propose simulation ideas for concepts that have none")

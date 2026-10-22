@@ -183,3 +183,29 @@ def test_llm_failure_is_retryable(deps, conn, fake_llm):
     fake_llm.queue("tutor", text="Interesting guess. Why?")
     ev = events_of(runner.retry(sid))
     assert [e["type"] for e in ev] == ["message", "awaiting_learner"]
+
+
+def test_llm_calls_are_scoped_to_session_and_concept(deps, conn, fake_llm, monkeypatch):
+    from feynman.llm import scope
+
+    course, bfs, dij = setup_course(conn)
+    runner, sid = start_session(deps, course, [dij])
+    seen = []
+    generate = fake_llm.generate
+
+    def recording(**kw):
+        seen.append((kw["purpose"], scope.current()))
+        return generate(**kw)
+
+    monkeypatch.setattr(fake_llm, "generate", recording)
+    fake_llm.queue("tutor", calls=[("start_check", {"kind": "diagnostic", "prereq_id": bfs})])
+    fake_llm.queue("rubric", parsed=RUBRIC)
+    fake_llm.queue("check_item", parsed=CheckQuestion(question="What order does BFS visit vertices in?"))
+    fake_llm.queue("tutor", text="Quick background check.")
+    events_of(runner.start(sid, [dij], "have_to"))
+
+    # The tutor node and the tools it runs (rubric, check question) are both tagged.
+    assert [p for p, _ in seen] == ["tutor", "rubric", "check_item", "tutor"]
+    assert all(s == {"session_id": sid, "concept_id": dij} for _, s in seen)
+    assert scope.current() == {"session_id": None, "concept_id": None}
+

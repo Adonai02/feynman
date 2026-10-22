@@ -11,6 +11,7 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 from feynman.db import repo
 from feynman.deps import Deps
+from feynman.llm.scope import llm_scope
 from feynman.sims.generate import build_simulation
 
 log = logging.getLogger(__name__)
@@ -24,9 +25,10 @@ def _key(deps: Deps, concept_id: int) -> tuple[str, int]:
     return (str(deps.settings.db_path), concept_id)
 
 
-def _run(deps: Deps, sim_id: int) -> None:
+def _run(deps: Deps, sim_id: int, concept_id: int, session_id: int | None) -> None:
     try:
-        build_simulation(deps, sim_id)
+        with llm_scope(session_id, concept_id):
+            build_simulation(deps, sim_id)
     except Exception:
         log.exception("simulation %s crashed", sim_id)
         conn = deps.db()
@@ -57,7 +59,7 @@ def ensure_started(deps: Deps, concept_id: int, session_id: int | None) -> str:
             sim_id = repo.insert_simulation(conn, concept_id, session_id)
         finally:
             conn.close()
-        _futures[_key(deps, concept_id)] = _executor.submit(_run, deps, sim_id)
+        _futures[_key(deps, concept_id)] = _executor.submit(_run, deps, sim_id, concept_id, session_id)
         return "building"
 
 
