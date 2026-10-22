@@ -132,11 +132,18 @@ def list_sessions(course_id: int):
     conn = get_deps().db()
     try:
         rows = conn.execute(
-            "SELECT id, mode, chosen_plan_json IS NOT NULL AS started, started_at, ended_at, created_at"
-            " FROM sessions WHERE course_id = ? AND started_at IS NOT NULL ORDER BY id DESC LIMIT 20",
+            "SELECT s.id, s.mode, s.chosen_plan_json, s.current_index, s.started_at, s.ended_at, s.created_at,"
+            " (SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id) AS last_event_at"
+            " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL ORDER BY s.id DESC LIMIT 20",
             (course_id,),
         ).fetchall()
-        return [dict(r) for r in rows]
+        out = []
+        for r in rows:
+            row = dict(r)
+            plan = json.loads(row.pop("chosen_plan_json") or "[]")
+            row["concepts"] = [p["name"] for p in plan]
+            out.append(row)
+        return out
     finally:
         conn.close()
 

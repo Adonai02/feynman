@@ -123,6 +123,12 @@ def test_ingest_edit_study_flow(client, fake_llm, conn):
     assert [e["type"] for e in ev] == ["concept_started", "message", "awaiting_learner", "end"]
     assert ev[0]["style"] == "socratic"
 
+    # The course lists it as open, so the UI can offer to resume it.
+    listed = client.get(f"/api/courses/{course['id']}/sessions").json()
+    assert listed[0]["id"] == sid and listed[0]["ended_at"] is None
+    assert listed[0]["concepts"] == ["Dijkstra"] and listed[0]["current_index"] == 0
+    assert listed[0]["last_event_at"] is not None
+
     # Starting twice is a 400, not a broken stream.
     assert client.post(f"/api/sessions/{sid}/start", json={"concept_ids": [dij["id"]], "mode": "have_to"}).status_code == 400
 
