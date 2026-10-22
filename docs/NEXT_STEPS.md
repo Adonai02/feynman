@@ -56,7 +56,7 @@ The cheap candidates run locally on a Mac with enough unified memory (about 32 G
 
 ## 3. Sessions UI
 
-- **Past sessions list.** `GET /courses/{id}/sessions` exists, but no screen calls it; today a past session can only be reopened by URL.
+- **Past sessions list.** Open sessions can be resumed from the course and plan pages (2026-10-21). Ended ones still only reopen by URL; a history list (e.g. on the Progress tab) would read the same `GET /courses/{id}/sessions`.
 - **Cost per session.** Show `GET /sessions/{id}/usage` in the session view or the Progress tab.
 
 ## 4. Storage housekeeping

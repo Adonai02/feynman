@@ -24,6 +24,8 @@ frontend/
       SlideViewer.tsx   SlideContent + the slide modal (used by the syllabus)
       useSlide.ts       loads a page by id or by deck + page number
       SimulationCard.tsx  sandboxed simulation iframe, postMessage bridge, predict-first lock
+      OpenSessions.tsx  "Pick up where you left off" card: open sessions with a Resume link
+      useOpenSessions.ts  loads a course's started, not-ended sessions
     pages/
       Home.tsx          course list, new course, "explore a topic"
       CoursePage.tsx    course header (exam date, default mode) + tabs
@@ -50,11 +52,11 @@ frontend/
 | Route | Screen | Backend calls |
 |---|---|---|
 | `/` | **Home**: "What are we learning today?" topic box (open-topic mode), course cards with a mastery bar, new-course form | `GET /courses`, `POST /courses`, `POST /topics` |
-| `/courses/:id?tab=materials\|syllabus\|progress` | **Course**: editable exam date, have-to/want-to default, **Study** button; tabs below. Open topics (no PDFs) hide Materials | `GET/PATCH /courses/:id` |
+| `/courses/:id?tab=materials\|syllabus\|progress` | **Course**: editable exam date, have-to/want-to default, **Study** button (**New session** when one is open); open sessions with **Resume**; tabs below. Open topics (no PDFs) hide Materials | `GET/PATCH /courses/:id`, `GET /courses/:id/sessions` |
 | ↳ Materials | Drag-and-drop PDFs; table of decks with status/progress; polls every 2 s while anything is processing; Retry on failure | `POST /courses/:id/documents`, `GET …/documents`, `POST /documents/:id/retry` |
 | ↳ Syllabus | Ordered concept list: expand to edit name, summary, prerequisites (chips), assumed background, simulation idea; see slides, sources, lecturer's questions; move ↑/↓, add, remove; **Save draft** / **Accept list** | `GET/PUT /courses/:id/concepts` |
 | ↳ Progress | Per concept: mastery, next review, last check (with "Mark as passed/failed" override), recent mistakes by failure type; "Saved for later" tangents (add as concept / dismiss); "What fixed which mistake" router stats | `GET …/progress`, `GET …/tangents`, `POST /checks/:id/override`, `PATCH /tangents/:id` |
-| `/courses/:id/plan` | **Plan**: proposal (reviews + new concepts), time budget, mode toggle, add any other concept, **Start session** | `POST /courses/:id/sessions`, `GET …/concepts` |
+| `/courses/:id/plan` | **Plan**: open sessions with **Resume** on top; proposal (reviews + new concepts), time budget, mode toggle, add any other concept, **Start session** (asks first when a session is open, since starting closes it) | `POST /courses/:id/sessions`, `GET …/concepts`, `GET /courses/:id/sessions` |
 | `/sessions/:id` | **Study** (below) | see §4 |
 
 ---
@@ -87,7 +89,7 @@ Three columns: **rail | conversation | workbench**.
 └───────────────────┘
 ```
 
-**Starting:** `PlanPage` navigates to `/sessions/:id` with `location.state.start = {concept_ids, mode}`. `StudyPage` loads the session; if it hasn't started and a start request is present, it calls `POST /sessions/:id/start` once (a ref guards against React StrictMode's double effect). Reloading the page replays the persisted events, so everything below is rebuilt from the log.
+**Starting:** `PlanPage` navigates to `/sessions/:id` with `location.state.start = {concept_ids, mode}`. `StudyPage` loads the session; if it hasn't started and a start request is present, it calls `POST /sessions/:id/start` once (a ref guards against React StrictMode's double effect). Reloading the page replays the persisted events, so everything below is rebuilt from the log. Leaving the page loses nothing either: every event is stored as it happens, and the course and plan pages list open sessions to resume. If the page was left mid-reply, the turn stops half done (`tutor.can_retry`) and the **Retry last turn** button finishes it.
 
 **Data (`StudyPage`):** `main` / `side` arrays of `StudyEvent`, seeded from `GET /sessions/:id` and appended live from SSE. `deriveLesson(main, session)` (`study/lesson.ts`) turns the log into:
 - `blocks`: one per `concept_started`, each split into **phase segments** at `phase` events. A segment is shown in full while it is the current one, or until the learner replies after it (so a check result or the last examples are read before they fold away). After that it collapses into a one-line summary row (check result, the learner's prediction, or the tutor's first sentence) that reopens on click.

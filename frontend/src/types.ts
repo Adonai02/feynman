@@ -97,6 +97,17 @@ export interface Session {
   } | null
 }
 
+export interface SessionSummary {
+  id: number
+  mode: Mode
+  concepts: string[]
+  current_index: number
+  started_at: string
+  ended_at: string | null
+  created_at: string
+  last_event_at: string | null
+}
+
 export interface Page {
   id: number
   label: string

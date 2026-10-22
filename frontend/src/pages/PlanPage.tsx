@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { api, formatDate, MASTERY_LABEL, relativeDue } from '../api'
+import { OpenSessions } from '../components/OpenSessions'
+import { useOpenSessions } from '../components/useOpenSessions'
 import type { Concept, Mode, Proposal } from '../types'
 
 export function PlanPage() {
@@ -14,6 +16,7 @@ export function PlanPage() {
   const [picked, setPicked] = useState<number[]>([])
   const [mode, setMode] = useState<Mode>('have_to')
   const [error, setError] = useState<string | null>(null)
+  const openSessions = useOpenSessions(id)
 
   const plan = useCallback(
     async (mins: number) => {
@@ -47,6 +50,9 @@ export function PlanPage() {
 
   function start() {
     if (!sessionId) return
+    // Starting closes the open sessions (the backend treats it as moving on), so make that a choice.
+    if (openSessions.length && !window.confirm('Start a new session? The one in progress will be closed (its progress is kept).'))
+      return
     navigate(`/sessions/${sessionId}`, { state: { start: { concept_ids: picked, mode } } })
   }
 
@@ -69,6 +75,8 @@ export function PlanPage() {
           {proposal.exam_date ? `Exam ${formatDate(proposal.exam_date)}. ` : ''}Pick anything you like.
         </p>
       </div>
+
+      <OpenSessions sessions={openSessions} note="Starting a new session below closes these." />
 
       <div className="card stack">
         <div className="toolbar">

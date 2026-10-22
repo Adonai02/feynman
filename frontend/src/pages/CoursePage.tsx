@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { api, formatDate } from '../api'
+import { OpenSessions } from '../components/OpenSessions'
+import { useOpenSessions } from '../components/useOpenSessions'
 import { MaterialsTab } from './MaterialsTab'
 import { ProgressTab } from './ProgressTab'
 import { SyllabusTab } from './SyllabusTab'
@@ -15,6 +17,7 @@ export function CoursePage() {
   const [course, setCourse] = useState<Course | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
+  const openSessions = useOpenSessions(id)
 
   const load = useCallback(() => api<Course>(`/courses/${id}`).then(setCourse, (e) => setError(e.message)), [id])
   useEffect(() => {
@@ -70,10 +73,12 @@ export function CoursePage() {
             </div>
           </div>
         </div>
-        <Link to={`/courses/${id}/plan`} className="btn primary large">
-          Study
+        <Link to={`/courses/${id}/plan`} className={`btn large${openSessions.length ? '' : ' primary'}`}>
+          {openSessions.length ? 'New session' : 'Study'}
         </Link>
       </div>
+
+      <OpenSessions sessions={openSessions} />
 
       <nav className="tabs">
         {tabs.map((t) => (
