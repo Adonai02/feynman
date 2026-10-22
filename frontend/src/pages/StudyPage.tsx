@@ -237,7 +237,8 @@ export function StudyPage() {
 
   if (!session || !lesson) return error ? <p className="error-text content">{error}</p> : <p className="muted content">Loading…</p>
 
-  const lastError = main.length > 0 && main[main.length - 1].type === 'error'
+  // A failed turn, or one cut off because the page was left mid-reply (no error event then).
+  const lastError = (main.length > 0 && main[main.length - 1].type === 'error') || Boolean(session.tutor?.can_retry)
   const thread =
     activeThread === null
       ? null
