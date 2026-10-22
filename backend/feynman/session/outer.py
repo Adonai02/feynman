@@ -69,6 +69,9 @@ class SessionRunner:
                     "UPDATE sessions SET chosen_plan_json = ?, mode = ?, started_at = ?, current_index = 0 WHERE id = ?",
                     (json.dumps(chosen), mode, now_iso(), session_id),
                 )
+                # Starting a new session means the learner moved on: close the ones left open.
+                for old in repo.close_open_sessions(conn, session["course_id"], session_id):
+                    repo.add_event(conn, old, "main", "session_done", {"reason": f"superseded by session {session_id}"})
                 conn.commit()
             finally:
                 conn.close()

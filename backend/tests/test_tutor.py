@@ -209,3 +209,28 @@ def test_llm_calls_are_scoped_to_session_and_concept(deps, conn, fake_llm, monke
     assert all(s == {"session_id": sid, "concept_id": dij} for _, s in seen)
     assert scope.current() == {"session_id": None, "concept_id": None}
 
+
+def test_starting_a_session_closes_open_ones_in_the_same_course(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    other = make_course(conn, name="ADL")
+    other_concept = make_concept(conn, other, "Attention")
+    conn.execute("UPDATE concept_state SET mastery = 'learning' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+
+    runner, first = start_session(deps, course, [dij])
+    fake_llm.queue("tutor", text="Worked example.")
+    events_of(runner.start(first, [dij], "have_to"))
+    other_sid = runner.create(other, {"mode": "want_to", "items": []})
+    fake_llm.queue("tutor", text="Let's start.")
+    events_of(runner.start(other_sid, [other_concept], "want_to"))
+
+    second = runner.create(course, {"mode": "have_to", "items": []})
+    fake_llm.queue("tutor", text="Worked example again.")
+    events_of(runner.start(second, [dij], "have_to"))
+
+    closed = repo.get_session(conn, first)
+    last_tutor_event = [e for e in repo.list_events(conn, first) if e["type"] == "message"][-1]
+    assert closed["ended_at"] == last_tutor_event["created_at"]
+    assert repo.list_events(conn, first)[-1]["payload"] == {"reason": f"superseded by session {second}"}
+    assert repo.get_session(conn, second)["ended_at"] is None
+    assert repo.get_session(conn, other_sid)["ended_at"] is None

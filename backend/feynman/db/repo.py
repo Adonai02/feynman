@@ -288,6 +288,25 @@ def get_session(conn: sqlite3.Connection, session_id: int) -> dict | None:
     return s
 
 
+def close_open_sessions(conn: sqlite3.Connection, course_id: int, except_id: int) -> list[int]:
+    """End every other started-but-open session of the course, at its last event (the learner moved on).
+    Returns the closed ids; the caller adds their `session_done` events."""
+    ids = [
+        r[0]
+        for r in conn.execute(
+            "SELECT id FROM sessions WHERE course_id = ? AND id != ? AND started_at IS NOT NULL AND ended_at IS NULL",
+            (course_id, except_id),
+        )
+    ]
+    for sid in ids:
+        conn.execute(
+            "UPDATE sessions SET ended_at = COALESCE("
+            " (SELECT MAX(created_at) FROM session_events WHERE session_id = ?), ?) WHERE id = ?",
+            (sid, now_iso(), sid),
+        )
+    return ids
+
+
 def add_event(conn: sqlite3.Connection, session_id: int, channel: str, type_: str, payload: dict) -> None:
     conn.execute(
         "INSERT INTO session_events (session_id, channel, type, payload_json, created_at) VALUES (?, ?, ?, ?, ?)",
