@@ -379,7 +379,7 @@ First live eval (`--only sims`, 3 PSR Week 3 concepts): 3/3 passed on the first 
 ## 10. Open questions to discuss
 
 Resolved during implementation (2026-10-05):
-- **LLM provider:** Gemini via AI Studio (paid tier). Model ids live in config (`TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`). Cost per study session is still to be measured (`make usage`).
+- **LLM provider:** Gemini via AI Studio (paid tier). Model ids live in config (`TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`). Cost per study session is still to be measured (`make usage`). Since 2026-10-21 every call records its thinking tokens and its cost; earlier rows left thinking out, which hid about 90% of Pro's output on a short answer. Thinking levels can be set per purpose (`THINKING_LEVELS`); all stay at the model default until evals show a lower level keeps quality.
 - **Web search provider:** Gemini's built-in Google Search grounding, called as a separate request behind a `search_web` tool.
 - **Frontend and retrieval stack:** Vite + React SPA; SQLite FTS5 (BM25) over slide text + figure descriptions, no vector DB in v1.
 - **Mode selection:** inferred default (a course with an exam date is have-to, otherwise want-to), overridable per session.

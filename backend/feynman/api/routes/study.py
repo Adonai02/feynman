@@ -219,11 +219,6 @@ def patch_tangent(tangent_id: int, body: TangentPatch):
 def usage():
     conn = get_deps().db()
     try:
-        rows = conn.execute(
-            "SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,"
-            " SUM(output_tokens) AS output_tokens, SUM(error IS NOT NULL) AS errors"
-            " FROM llm_calls GROUP BY purpose, model ORDER BY calls DESC"
-        ).fetchall()
-        return [dict(r) for r in rows]
+        return repo.usage_summary(conn)
     finally:
         conn.close()

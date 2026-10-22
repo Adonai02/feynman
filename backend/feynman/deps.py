@@ -25,7 +25,11 @@ class Deps:
     def llm(self) -> LLMClient:
         if self._llm is not None:
             return self._llm
-        return GeminiClient(self.settings.gemini_api_key, on_call=db_call_logger(self.settings.db_path))
+        return GeminiClient(
+            self.settings.gemini_api_key,
+            on_call=db_call_logger(self.settings.db_path),
+            thinking_levels=self.settings.thinking_levels,
+        )
 
     @cached_property
     def sim_verifier(self) -> Callable[[str], list[str]]:

@@ -369,13 +369,7 @@ def main(argv: list[str] | None = None) -> int:
 
     conn = deps.db()
     try:
-        report["usage"] = [
-            dict(r)
-            for r in conn.execute(
-                "SELECT purpose, model, COUNT(*) AS calls, SUM(input_tokens) AS input_tokens,"
-                " SUM(output_tokens) AS output_tokens FROM llm_calls GROUP BY purpose, model"
-            )
-        ]
+        report["usage"] = repo.usage_summary(conn)
     finally:
         conn.close()
 

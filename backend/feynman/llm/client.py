@@ -46,7 +46,13 @@ class GeminiClient:
 
     RETRYABLE = (429, 500, 502, 503, 504)
 
-    def __init__(self, api_key: str, on_call: CallLogger | None = None, max_retries: int = 4):
+    def __init__(
+        self,
+        api_key: str,
+        on_call: CallLogger | None = None,
+        max_retries: int = 4,
+        thinking_levels: dict[str, str] | None = None,
+    ):
         from google import genai
 
         if not api_key:
@@ -54,6 +60,8 @@ class GeminiClient:
         self._client = genai.Client(api_key=api_key)
         self._on_call = on_call
         self._max_retries = max_retries
+        # purpose -> "minimal" | "low" | "medium" | "high"; purposes not listed use the model's default
+        self._thinking_levels = thinking_levels or {}
 
     def generate(
         self,
@@ -93,6 +101,9 @@ class GeminiClient:
         if response_schema is not None:
             config.response_mime_type = "application/json"
             config.response_json_schema = response_schema.model_json_schema()
+        thinking_level = self._thinking_levels.get(purpose)
+        if thinking_level:
+            config.thinking_config = types.ThinkingConfig(thinking_level=thinking_level.upper())
 
         contents = [_to_gemini_content(m) for m in messages]
 
@@ -107,16 +118,13 @@ class GeminiClient:
                 if getattr(e, "code", None) in self.RETRYABLE and attempt < self._max_retries:
                     time.sleep(min(2**attempt, 20))
                     continue
-                self._log(purpose, model, None, start, str(e))
+                self._log(purpose, model, None, thinking_level, start, str(e))
                 raise LLMError(f"{purpose}: Gemini API error: {e}") from e
         else:  # pragma: no cover
             raise LLMError(str(last_error))
 
-        usage = Usage(
-            input_tokens=getattr(resp.usage_metadata, "prompt_token_count", None) if resp.usage_metadata else None,
-            output_tokens=getattr(resp.usage_metadata, "candidates_token_count", None) if resp.usage_metadata else None,
-        )
-        self._log(purpose, model, usage, start, None)
+        usage = _usage_from(resp)
+        self._log(purpose, model, usage, thinking_level, start, None)
 
         if not resp.candidates or resp.candidates[0].content is None:
             raise LLMError(f"{purpose}: empty response (finish/prompt feedback: {resp.prompt_feedback})")
@@ -139,19 +147,44 @@ class GeminiClient:
 
         return LLMResponse(message=message, parsed=parsed, sources=sources, usage=usage)
 
-    def _log(self, purpose: str, model: str, usage: Usage | None, start: float, error: str | None) -> None:
+    def _log(
+        self,
+        purpose: str,
+        model: str,
+        usage: Usage | None,
+        thinking_level: str | None,
+        start: float,
+        error: str | None,
+    ) -> None:
         if self._on_call is None:
             return
         self._on_call(
             {
                 "purpose": purpose,
                 "model": model,
-                "input_tokens": usage.input_tokens if usage else None,
-                "output_tokens": usage.output_tokens if usage else None,
+                **(usage or Usage()).model_dump(),
+                "thinking_level": thinking_level,
                 "latency_ms": int((time.monotonic() - start) * 1000),
                 "error": error,
             }
         )
+
+
+def _usage_from(resp) -> Usage:
+    """Every billed quantity in a response. Thinking tokens are not in candidates_token_count."""
+    um = resp.usage_metadata
+    gm = resp.candidates[0].grounding_metadata if resp.candidates else None
+    queries = gm.web_search_queries if gm else None
+    if um is None:
+        return Usage(search_queries=len(queries) if queries else None)
+    return Usage(
+        input_tokens=um.prompt_token_count,
+        output_tokens=um.candidates_token_count,
+        thinking_tokens=um.thoughts_token_count,
+        cached_tokens=um.cached_content_token_count,
+        tool_prompt_tokens=um.tool_use_prompt_token_count,
+        search_queries=len(queries) if queries else None,
+    )
 
 
 def _to_gemini_content(message: Message):

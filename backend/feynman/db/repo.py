@@ -312,3 +312,28 @@ def log_tangent(conn: sqlite3.Connection, session_id: int | None, course_id: int
     )
     conn.commit()
     return cur.lastrowid
+
+
+# ---------- llm usage ----------
+
+def usage_summary(conn: sqlite3.Connection) -> list[dict]:
+    """Calls, tokens and cost per purpose and model. `unpriced` counts rows with unknown cost
+    (logged before thinking tokens were recorded, or a model missing from llm/pricing.py)."""
+    return _rows(
+        conn.execute(
+            "SELECT purpose, model, COUNT(*) AS calls,"
+            " COALESCE(SUM(input_tokens), 0) AS input_tokens, COALESCE(SUM(output_tokens), 0) AS output_tokens,"
+            " COALESCE(SUM(thinking_tokens), 0) AS thinking_tokens, COALESCE(SUM(cached_tokens), 0) AS cached_tokens,"
+            " COALESCE(SUM(search_queries), 0) AS search_queries, COALESCE(SUM(cost_usd), 0) AS cost_usd,"
+            " SUM(cost_usd IS NULL) AS unpriced, SUM(error IS NOT NULL) AS errors"
+            " FROM llm_calls GROUP BY purpose, model ORDER BY cost_usd DESC, calls DESC"
+        )
+    )
+
+
+def search_queries_this_month(conn: sqlite3.Connection) -> int:
+    """Grounding searches since the 1st (UTC); the paid tier includes 5,000 free per month."""
+    month = now_iso()[:7]
+    return conn.execute(
+        "SELECT COALESCE(SUM(search_queries), 0) FROM llm_calls WHERE substr(created_at, 1, 7) = ?", (month,)
+    ).fetchone()[0]

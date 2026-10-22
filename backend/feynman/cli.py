@@ -47,15 +47,33 @@ def cmd_ingest(args: argparse.Namespace) -> int:
 def cmd_usage(_args: argparse.Namespace) -> int:
     conn = get_deps().db()
     try:
-        rows = conn.execute(
-            "SELECT purpose, model, COUNT(*), COALESCE(SUM(input_tokens),0), COALESCE(SUM(output_tokens),0)"
-            " FROM llm_calls GROUP BY purpose, model ORDER BY 3 DESC"
-        ).fetchall()
+        rows = repo.usage_summary(conn)
+        searches = repo.search_queries_this_month(conn)
     finally:
         conn.close()
-    print(f"{'purpose':14} {'model':28} {'calls':>6} {'in tok':>10} {'out tok':>10}")
+    cols = ("calls", "input_tokens", "output_tokens", "thinking_tokens", "cached_tokens", "search_queries")
+    print(
+        f"{'purpose':14} {'model':28} {'calls':>6} {'in tok':>10} {'out tok':>10} {'think tok':>10}"
+        f" {'cached':>10} {'searches':>8} {'cost $':>9}"
+    )
     for r in rows:
-        print(f"{r[0]:14} {r[1]:28} {r[2]:6} {r[3]:10} {r[4]:10}")
+        print(
+            f"{r['purpose']:14} {r['model']:28} {r['calls']:6} {r['input_tokens']:10} {r['output_tokens']:10}"
+            f" {r['thinking_tokens']:10} {r['cached_tokens']:10} {r['search_queries']:8} {r['cost_usd']:9.4f}"
+        )
+    totals = {c: sum(r[c] for r in rows) for c in cols}
+    print(
+        f"{'total':14} {'':28} {totals['calls']:6} {totals['input_tokens']:10} {totals['output_tokens']:10}"
+        f" {totals['thinking_tokens']:10} {totals['cached_tokens']:10} {totals['search_queries']:8}"
+        f" {sum(r['cost_usd'] for r in rows):9.4f}"
+    )
+    print(f"\nsearch queries this month: {searches} of 5,000 free, then $14 per 1,000 (not in cost $)")
+    unpriced = sum(r["unpriced"] for r in rows)
+    if unpriced:
+        print(
+            f"{unpriced} calls have no cost: logged before thinking tokens were recorded,"
+            " or their model is missing from feynman/llm/pricing.py"
+        )
     return 0
 
 
@@ -109,7 +127,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--exam", help="Exam date YYYY-MM-DD (only used when creating the course)")
     p.add_argument("pdfs", nargs="+")
     p.set_defaults(fn=cmd_ingest)
-    u = sub.add_parser("usage", help="LLM calls and tokens by purpose")
+    u = sub.add_parser("usage", help="LLM calls, tokens and cost by purpose")
     u.set_defaults(fn=cmd_usage)
     sims = sub.add_parser("sims", help="Interactive simulations")
     sims_sub = sims.add_subparsers(dest="sims_cmd", required=True)

@@ -1,18 +1,36 @@
+from datetime import datetime, timezone
 from pathlib import Path
 
-from feynman.db.conn import connect, now_iso
+from feynman.db.conn import connect
+from feynman.llm.pricing import cost_usd
+from feynman.llm.types import Usage
 
 
 def db_call_logger(db_path: Path):
     """Returns a callback that records every LLM call in `llm_calls` (cost tracking)."""
 
     def log(record: dict) -> None:
+        now = datetime.now(timezone.utc)
+        usage = Usage.model_validate(record)
+        # A logged error is a failed API request, which is not billed.
+        cost = cost_usd(record["model"], usage, now) if record.get("error") is None else 0.0
         conn = connect(db_path)
         try:
             conn.execute(
-                "INSERT INTO llm_calls (purpose, model, input_tokens, output_tokens, latency_ms, error, created_at)"
-                " VALUES (:purpose, :model, :input_tokens, :output_tokens, :latency_ms, :error, :created_at)",
-                {**record, "created_at": now_iso()},
+                "INSERT INTO llm_calls (purpose, model, input_tokens, output_tokens, thinking_tokens, cached_tokens,"
+                " tool_prompt_tokens, search_queries, thinking_level, latency_ms, error, cost_usd, created_at)"
+                " VALUES (:purpose, :model, :input_tokens, :output_tokens, :thinking_tokens, :cached_tokens,"
+                " :tool_prompt_tokens, :search_queries, :thinking_level, :latency_ms, :error, :cost_usd, :created_at)",
+                {
+                    **usage.model_dump(),
+                    "purpose": record["purpose"],
+                    "model": record["model"],
+                    "thinking_level": record.get("thinking_level"),
+                    "latency_ms": record.get("latency_ms"),
+                    "error": record.get("error"),
+                    "cost_usd": cost,
+                    "created_at": now.isoformat(),
+                },
             )
             conn.commit()
         finally:

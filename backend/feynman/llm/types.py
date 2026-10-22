@@ -70,8 +70,12 @@ class Source(BaseModel):
 
 
 class Usage(BaseModel):
-    input_tokens: int | None = None
-    output_tokens: int | None = None
+    input_tokens: int | None = None  # whole prompt, cached tokens included
+    output_tokens: int | None = None  # visible output only
+    thinking_tokens: int | None = None  # billed at the output rate
+    cached_tokens: int | None = None  # part of input_tokens billed at the cache rate
+    tool_prompt_tokens: int | None = None  # e.g. search results fed back to the model, billed as input
+    search_queries: int | None = None  # grounding searches, billed per query
 
 
 class LLMResponse(BaseModel):

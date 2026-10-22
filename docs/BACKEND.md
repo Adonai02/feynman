@@ -16,7 +16,7 @@ backend/
     deps.py            Deps: settings + DB connection factory + LLM client; get_deps()/set_deps()
     cli.py             `python -m feynman.cli ingest|usage|sims suggest|sims build`
     db/                conn.py (connect, migrate), repo.py (data access), migrations/*.sql
-    llm/               types.py (provider-neutral messages), client.py (GeminiClient), fake.py (FakeLLM), log.py
+    llm/               types.py (provider-neutral messages), client.py (GeminiClient), fake.py (FakeLLM), log.py, pricing.py
     prompts/           *.md prompt templates ($placeholders) + load_prompt()
     ingest/            pdf.py, describe.py, harvest.py, extract.py, index.py, pipeline.py
     retrieval/         search.py (FTS5 search over slides)
@@ -64,7 +64,7 @@ Every unit of work (request, background task, tool call) opens its own SQLite co
   - `generate(purpose, model, messages, system, tools, response_schema, google_search, temperature)`.
   - Structured output: pass a pydantic model as `response_schema`; the parsed object is in `resp.parsed`.
   - **Thought signatures:** Gemini 3 returns opaque signatures on parts; they are stored (base64) on `Part.thought_signature` and replayed unchanged. Always append the model's full returned message to history.
-  - Retries 429/5xx with backoff. Every call is logged to `llm_calls` (purpose, model, tokens, latency, error) for cost tracking (`make usage`).
+  - Retries 429/5xx with backoff. Every call is logged to `llm_calls` for cost tracking (`make usage`): purpose, model, input / output / thinking / cached / tool-prompt tokens, search queries, thinking level, latency, error and `cost_usd`. Thinking tokens are billed as output but are not in `candidates_token_count`, so they are logged separately. `db_call_logger` computes `cost_usd` when the call is logged, from the price table in `pricing.py` (update it when prices change; past rows keep their cost). A model missing from the table gets `NULL`, never a guess, and so do rows logged before migration 004. Grounding searches are billed per query (5,000 free per month), so they are counted rather than priced per call.
 - `fake.py`: `FakeLLM` for tests: `queue(purpose, text=…, calls=[(name, args)], parsed=…)` or `handle(purpose, fn)`. Raises if a purpose has no scripted reply.
 
 Model roles (`config.py`, overridable in `.env`):
@@ -74,6 +74,7 @@ Model roles (`config.py`, overridable in `.env`):
 | `TUTOR_MODEL` | `gemini-3.1-pro-preview` | Tutor dialogue, open-topic research |
 | `UTILITY_MODEL` | `gemini-3.8-flash` | Figure descriptions, extraction, merge, rubrics, check questions, judge, web search |
 | `CHEAP_MODEL` | `gemini-3.5-flash-lite` | Side chats |
+| `THINKING_LEVELS` | `{}` | JSON map from LLM purpose to thinking level, e.g. `{"sidechat":"low"}`. Purposes not listed use the model's default (high, dynamic, on Gemini 3). Not every model accepts every level; an unsupported one fails as an API error |
 
 Model ids change often; verify against https://ai.google.dev/gemini-api/docs/models.
 
@@ -101,7 +102,7 @@ Citations are `[<short_name> p.<n>]`, where `short_name` is the leading token of
 
 ## 5. Learner model (`learner/`, `db/migrations/001_init.sql`)
 
-Main tables: `courses`, `documents`, `pages` (+ `pages_fts`), `harvested_questions`, `concepts`, `concept_pages`, `concept_sources`, `prerequisites`, `external_prereqs`, `concept_state`, `rubrics`, `checks`, `errors`, `router_log`, `sessions`, `session_events`, `sidechat_messages`, `tangents`, `llm_calls`, `simulations` (migration `002_simulations.sql`, which also adds `concepts.sim_idea` and `router_log.simulation_used`). Migration `003_sidechat_threads.sql` adds `sidechat_messages.thread`.
+Main tables: `courses`, `documents`, `pages` (+ `pages_fts`), `harvested_questions`, `concepts`, `concept_pages`, `concept_sources`, `prerequisites`, `external_prereqs`, `concept_state`, `rubrics`, `checks`, `errors`, `router_log`, `sessions`, `session_events`, `sidechat_messages`, `tangents`, `llm_calls`, `simulations` (migration `002_simulations.sql`, which also adds `concepts.sim_idea` and `router_log.simulation_used`). Migration `003_sidechat_threads.sql` adds `sidechat_messages.thread`. Migration `004_llm_cost.sql` adds the token, thinking-level and cost columns to `llm_calls`.
 
 ### Mastery (`mastery.py`) — the only writer of `concept_state.mastery`
 
@@ -241,13 +242,13 @@ All under `/api`. Streaming endpoints return `text/event-stream` (`data: {json}`
 | POST | `/sessions/{id}/end` | End early |
 | POST | `/sessions/{id}/sidechat` | SSE · `{text, thread?}`; no `thread` starts a new one. 409 while a check is open |
 | GET | `/sessions/{id}` | Session, persisted events, tutor state (`phase`, `awaiting_learner`, `can_retry`, `open_check {kind, concept, attempts}` or null) |
-| GET | `/courses/{id}/sessions` | Recent started sessions |
+| GET | `/courses/{id}/sessions` | Recent started sessions, newest first: `concepts` (names in plan order), `current_index`, `ended_at`, `last_event_at`. Open ones (`ended_at` null) can be resumed |
 | POST | `/checks/{id}/override` | `{passed, reason}` |
 | GET | `/courses/{id}/progress` | Per-concept state, last check, recent errors, router stats |
 | GET / PATCH | `/courses/{id}/tangents`, `/tangents/{id}` | List / promote or dismiss |
 | GET | `/simulations/{id}/html` | The generated page, with a strict CSP; loaded by a sandboxed iframe |
 | GET | `/concepts/{id}/simulation` | Status, idea, meta, rungs used |
-| GET | `/usage` | LLM calls and tokens by purpose |
+| GET | `/usage` | LLM calls, tokens and cost by purpose and model (`repo.usage_summary`) |
 
 **Event types** (main channel unless noted): `concept_started {concept_id, name, index, total, style, phase}`, `message {role: tutor|learner|assistant, text}`, `phase {phase, reason}`, `check_started {kind, question, concept}`, `check_result {check_id, concept, kind, passed, final, score, attempt_no, mastery, due_at, failure_type}`, `sources {sources}`, `tangent {text}`, `simulation {sim_id, concept, title, prediction_prompt}`, `sim_report {count}`, `concept_done {concept_id, mastery, due_at}`, `session_done`, `error {message, retryable?}`; stream-only: `awaiting_learner`, `end`. The side chat uses `message`, `sources`, `tangent`, `error`, each with `thread`.
 
@@ -257,7 +258,7 @@ When `frontend/dist` exists, `main.py` also serves the built SPA (unknown `/api/
 
 ## 10. Configuration
 
-`.env` at the repo root (see `.env.example`): `GEMINI_API_KEY`, `FEYNMAN_DATA_DIR` (relative paths resolve from the repo root), `TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`, `FEYNMAN_EVAL_PDF_DIR`. Other knobs in `config.py`: `render_dpi`, `judge_pass_threshold`, `default_session_minutes`, `minutes_per_review`, `minutes_per_new_concept`, `max_tool_rounds_per_turn`, `describe_workers`, `sims_enabled`, `sim_wait_seconds`.
+`.env` at the repo root (see `.env.example`): `GEMINI_API_KEY`, `FEYNMAN_DATA_DIR` (relative paths resolve from the repo root), `TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`, `THINKING_LEVELS`, `FEYNMAN_EVAL_PDF_DIR`. Other knobs in `config.py`: `render_dpi`, `judge_pass_threshold`, `default_session_minutes`, `minutes_per_review`, `minutes_per_new_concept`, `max_tool_rounds_per_turn`, `describe_workers`, `sims_enabled`, `sim_wait_seconds`.
 
 ---
 

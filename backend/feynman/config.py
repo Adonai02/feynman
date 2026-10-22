@@ -22,6 +22,9 @@ class Settings(BaseSettings):
     tutor_model: str = "gemini-3.1-pro-preview"
     utility_model: str = "gemini-3.8-flash"
     cheap_model: str = "gemini-3.5-flash-lite"
+    # LLM purpose -> thinking level ("minimal" | "low" | "medium" | "high"), e.g. THINKING_LEVELS={"sidechat":"low"}.
+    # Purposes not listed use the model's default. Not every model accepts every level.
+    thinking_levels: dict[str, str] = {}
 
     render_dpi: int = 150
     judge_pass_threshold: float = 0.7
