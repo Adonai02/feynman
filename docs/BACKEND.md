@@ -1,8 +1,59 @@
 # Feynman backend
 
-How the backend is built. The *why* is in [`FEYNMAN_DESIGN.md`](../FEYNMAN_DESIGN.md); the original build plan and its deviations are in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). The UI is described in [`FRONTEND.md`](FRONTEND.md).
+How the backend is built. The *why* is in [`FEYNMAN_DESIGN.md`](../FEYNMAN_DESIGN.md); the original build plan and its deviations are in [`IMPLEMENTATION_PLAN.md`](IMPLEMENTATION_PLAN.md). The UI is described in [`FRONTEND.md`](FRONTEND.md); every table and column is in [`DATABASE.md`](DATABASE.md).
 
 **Stack:** Python 3.12, [uv](https://docs.astral.sh/uv/), FastAPI, LangGraph (tutor graph, interrupts, checkpoints), `google-genai` (Gemini), SQLite (+ FTS5), PyMuPDF, `fsrs`.
+
+---
+
+## Commands
+
+Run `make` targets from the repo root. Run `feynman.cli` and eval commands from `backend/` (`cd backend` first); they use the data dir from `.env`.
+
+### Run and build
+
+| Command | What it does |
+|---|---|
+| `make install` | Installs backend dependencies (`uv sync`), Chromium for the simulation checker, and frontend packages |
+| `make dev` | Starts the backend on :8000 and the frontend on :5173; open http://localhost:5173 |
+| `make backend` | Backend only (auto-reload). After `make build` it also serves the UI at http://localhost:8000 |
+| `make frontend` | Frontend dev server only |
+| `make build` | Builds the frontend for `make backend` to serve |
+
+### Course materials
+
+| Command | What it does |
+|---|---|
+| `uv run python -m feynman.cli ingest --course "NAME" [--exam YYYY-MM-DD] slides/*.pdf` | Ingests PDFs into a course (created if missing), then prints the extracted concepts with their pages. Same as uploading in the UI |
+| `uv run python -m feynman.cli sims suggest --course ID` | Proposes a simulation idea for each concept that has none; never overwrites existing ones |
+| `uv run python -m feynman.cli sims build --concept ID [--out sim.html]` | Builds one concept's simulation now, prints which attempt (model, repair) produced it, and optionally writes the HTML to open in a browser |
+
+### Costs and LLM logs
+
+| Command | What it does |
+|---|---|
+| `make usage` | Calls, input / output / thinking / cached tokens, searches and cost per purpose and model, a total row, and this month's search queries against the 5,000 free |
+| `uv run python -m feynman.cli usage --session N` | The same for one study session: what that session cost |
+| `uv run python -m feynman.cli calls list [--session N] [--purpose P] [--limit 20]` | Most recent LLM calls: time, purpose, model, tokens, cost, session, error |
+| `uv run python -m feynman.cli calls show ID` | One call in readable form: system prompt, every message (text, tool calls and results, image paths) and the response |
+| `uv run python -m feynman.cli calls show ID --json` | The raw stored request and response, for scripts or replaying a call |
+
+### Tests and evals
+
+| Command | What it does |
+|---|---|
+| `make test` | Backend tests with the scripted `FakeLLM` (no network, no cost) plus the frontend type-check |
+| `uv run pytest -q tests/test_tutor.py -k NAME` | One test file or test |
+| `make eval` | Live evals against Gemini (extraction, judge, tutor). Costs tokens; needs `GEMINI_API_KEY` and `FEYNMAN_EVAL_PDF_DIR`. Report in `backend/evals/results/<stamp>/report.json` |
+| `uv run python -m evals.run_evals --only judge` | Only some evals: `extraction`, `judge`, `tutor`, `sims` (comma-separated). `sims` is opt-in and builds up to 3 real simulations |
+
+### Looking at the data
+
+| Command | What it does |
+|---|---|
+| `sqlite3 data/feynman.db` | Open the database (tables in [`DATABASE.md`](DATABASE.md)) |
+| `sqlite3 data/feynman.db "select id, mode, started_at, ended_at from sessions"` | Example: list sessions |
+| `curl localhost:8000/api/health` | Check the server is up and which models it uses |
 
 ---
 
@@ -104,7 +155,7 @@ Citations are `[<short_name> p.<n>]`, where `short_name` is the leading token of
 
 ## 5. Learner model (`learner/`, `db/migrations/001_init.sql`)
 
-Main tables: `courses`, `documents`, `pages` (+ `pages_fts`), `harvested_questions`, `concepts`, `concept_pages`, `concept_sources`, `prerequisites`, `external_prereqs`, `concept_state`, `rubrics`, `checks`, `errors`, `router_log`, `sessions`, `session_events`, `sidechat_messages`, `tangents`, `llm_calls`, `simulations` (migration `002_simulations.sql`, which also adds `concepts.sim_idea` and `router_log.simulation_used`). Migration `003_sidechat_threads.sql` adds `sidechat_messages.thread`. Migration `004_llm_cost.sql` adds the token, thinking-level and cost columns to `llm_calls`; `005_llm_payloads.sql` adds `llm_payloads` and `llm_calls.session_id/concept_id`.
+Every table and column is described in [`DATABASE.md`](DATABASE.md). Main tables: `courses`, `documents`, `pages` (+ `pages_fts`), `harvested_questions`, `concepts`, `concept_pages`, `concept_sources`, `prerequisites`, `external_prereqs`, `concept_state`, `rubrics`, `checks`, `errors`, `router_log`, `sessions`, `session_events`, `sidechat_messages`, `tangents`, `llm_calls`, `simulations` (migration `002_simulations.sql`, which also adds `concepts.sim_idea` and `router_log.simulation_used`). Migration `003_sidechat_threads.sql` adds `sidechat_messages.thread`. Migration `004_llm_cost.sql` adds the token, thinking-level and cost columns to `llm_calls`; `005_llm_payloads.sql` adds `llm_payloads` and `llm_calls.session_id/concept_id`.
 
 ### Mastery (`mastery.py`) — the only writer of `concept_state.mastery`
 

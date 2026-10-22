@@ -7,7 +7,9 @@ A briefing document for a coding agent. It summarizes the objective of the appli
 **Related documents**
 - [`docs/BACKEND.md`](docs/BACKEND.md): how the backend is built: modules, data model, tutor graph and tools, phase rules, API and events, testing.
 - [`docs/FRONTEND.md`](docs/FRONTEND.md): how the web UI is built: screens, API/SSE client, study screen, styling.
+- [`docs/DATABASE.md`](docs/DATABASE.md): every table and column in the SQLite stores.
 - [`docs/IMPLEMENTATION_PLAN.md`](docs/IMPLEMENTATION_PLAN.md): the v1 build plan and where the implementation deviates from it.
+- [`docs/NEXT_STEPS.md`](docs/NEXT_STEPS.md): what is planned next: cost baseline and thinking levels, open-weight models, sessions UI, storage housekeeping.
 
 ---
 
