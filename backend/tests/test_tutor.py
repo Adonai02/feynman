@@ -234,3 +234,65 @@ def test_starting_a_session_closes_open_ones_in_the_same_course(deps, conn, fake
     assert repo.list_events(conn, first)[-1]["payload"] == {"reason": f"superseded by session {second}"}
     assert repo.get_session(conn, second)["ended_at"] is None
     assert repo.get_session(conn, other_sid)["ended_at"] is None
+
+
+def test_review_opens_with_a_check_and_finishes_on_a_pass(deps, conn, fake_llm):
+    """A concept passed before is reviewed by recalling it: no probe, no explanation, no formal step."""
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id IN (?, ?)", (bfs, dij))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="Why non-negative weights?"))
+    f.queue("tutor", text="Review from memory: why non-negative weights?")
+    ev = events_of(runner.start(sid, [dij], "have_to"))
+    assert ev[0]["phase"] == "CHECK" and ev[0]["review"] is True
+    assert "spaced review" in f.requests[0]["system"]
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.9))
+    f.queue("tutor", calls=[("advance_phase", {"to": "DONE", "reason": "review passed"})])
+    f.queue("tutor", text="Right: a closed vertex could get cheaper later.")
+    ev = events_of(runner.send(sid, "a closed vertex could later get a cheaper path"))
+    grading = f.requests[-2]["messages"][-1].parts[0].function_response.response
+    assert "do not re-teach" in grading["instruction"]
+    assert types(ev)[-2:] == ["concept_done", "session_done"]  # DONE allowed without FORMAL in a review
+
+
+def test_a_concept_that_only_failed_a_background_diagnostic_still_gets_the_lesson(deps, conn, fake_llm):
+    from feynman.session.outer import is_review
+
+    from .conftest import insert_final_check, make_session
+
+    course, bfs, dij = setup_course(conn)
+    other = make_session(conn, course)
+    insert_final_check(conn, bfs, other, passed=False, kind="diagnostic")
+    conn.execute("UPDATE concept_state SET mastery = 'learning' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    assert is_review(conn, repo.get_concept(conn, bfs)) is False  # never taught
+
+    insert_final_check(conn, bfs, other, passed=False, kind="quiz")
+    assert is_review(conn, repo.get_concept(conn, bfs)) is True  # taught and failed: recall first, then repair
+
+
+def test_pacing_tells_the_tutor_to_move_on_when_a_phase_runs_long(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+    f.queue("tutor", text="Predict: what happens with a negative edge?")
+    events_of(runner.start(sid, [dij], "have_to"))
+    assert "Pacing:" not in f.requests[-1]["system"]
+
+    # Have-to mode gives the probe one reply; after it the tutor is told to advance.
+    f.queue("tutor", calls=[("advance_phase", {"to": "EXPLAIN", "reason": "probe done"})])
+    f.queue("tutor", text="Here is the idea...")
+    events_of(runner.send(sid, "it breaks, I think"))
+    probe_turn, explain_turn = f.requests[-2]["system"], f.requests[-1]["system"]
+    assert "Pacing: the learner has replied 1 times in this phase (budget 1)" in probe_turn
+    assert "advance_phase(to='EXPLAIN')" in probe_turn
+    assert "Pacing:" not in explain_turn  # the count restarts with the new phase

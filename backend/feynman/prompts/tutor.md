@@ -18,6 +18,7 @@ $style_rules
 
 # Current phase: $phase
 $phase_goal
+$pacing
 $sim_status
 $check_status
 $router_guidance

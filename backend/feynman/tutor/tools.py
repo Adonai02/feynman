@@ -314,7 +314,10 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
             updates["last_check_passed"] = True
             updates["router_guidance"] = None
             response["instruction"] = (
-                "Passed. Confirm briefly what was right and fill any gap from feedback_for_tutor. Then call "
+                "Passed this review from memory. Confirm in one or two sentences what was right and fill any gap "
+                "from feedback_for_tutor. Then call advance_phase(to='DONE'); do not re-teach."
+                if state.get("review")
+                else "Passed. Confirm briefly what was right and fill any gap from feedback_for_tutor. Then call "
                 + (
                     "advance_phase(to='FORMAL') — the formal version is required in have-to mode."
                     if state["mode"] == "have_to"
@@ -331,6 +334,7 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
             updates["graded_any"] = True
             updates["last_check_passed"] = False
             updates["phase"] = phases.DIAGNOSE
+            updates["phase_turns"] = 0
             updates["router_guidance"] = guidance
             events.append({"type": "phase", "phase": phases.DIAGNOSE, "reason": "check failed twice"})
             response["phase"] = phases.DIAGNOSE
@@ -434,7 +438,7 @@ def t_advance_phase(deps: Deps, state: dict, args: dict) -> ToolResult:
     error = phases.validate_transition(state, to)
     if error:
         return ToolResult({"ok": False, "error": error})
-    updates: dict[str, Any] = {"phase": to}
+    updates: dict[str, Any] = {"phase": to, "phase_turns": 0}
     if to == phases.FORMAL:
         updates["formal_done"] = True
     if to == phases.CHECK:

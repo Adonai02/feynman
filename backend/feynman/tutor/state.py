@@ -7,7 +7,9 @@ class TutorState(TypedDict, total=False):
     concept_id: int
     mode: str  # have_to | want_to
     style: str  # socratic | worked_example | diagnose_prereqs_first
+    review: bool  # a spaced review of a concept taught before: opens with a retrieval check, not a lesson
     phase: str
+    phase_turns: int  # learner replies in the current phase, compared with the pacing budget
     prereqs_pending: list[dict]  # [{id, name}] still to diagnose
     messages: list[dict]  # serialized feynman.llm.types.Message
     # Open or last check item:
@@ -23,7 +25,15 @@ class TutorState(TypedDict, total=False):
 
 
 def initial_state(
-    *, session_id: int, course_id: int, concept_id: int, mode: str, style: str, phase: str, prereqs_pending: list[dict]
+    *,
+    session_id: int,
+    course_id: int,
+    concept_id: int,
+    mode: str,
+    style: str,
+    phase: str,
+    prereqs_pending: list[dict],
+    review: bool = False,
 ) -> dict[str, Any]:
     return {
         "session_id": session_id,
@@ -31,7 +41,9 @@ def initial_state(
         "concept_id": concept_id,
         "mode": mode,
         "style": style,
+        "review": review,
         "phase": phase,
+        "phase_turns": 0,
         "prereqs_pending": prereqs_pending,
         "messages": [],
         "check": None,

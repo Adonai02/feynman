@@ -65,6 +65,13 @@ def phase_goal(phase: str, mode: str, state: dict) -> str:
         )
     if phase == phases.CHECK:
         kind = "quiz" if mode == "have_to" else "explain_back"
+        if state.get("review") and not state.get("graded_any"):
+            return (
+                "Goal: this is a spaced review of a concept the learner studied before. Recalling it from memory is "
+                "the review, so do not re-explain, recap or hint first. Say in one sentence that this is a review "
+                f"from memory, call start_check(kind='{kind}'), ask the question, wait for the answer, then call "
+                "submit_answer_for_grading. Follow the instruction in the grading result."
+            )
         return (
             f"Goal: test understanding. Call start_check(kind='{kind}'), ask the question, wait for the answer, then "
             "call submit_answer_for_grading. Follow the instruction in the grading result."
@@ -83,6 +90,29 @@ def phase_goal(phase: str, mode: str, state: dict) -> str:
             "design that uses the concept. Give feedback, then advance to DONE."
         )
     return "The concept is finished. Wrap up in at most 3 sentences: what they now understand and what remains shaky. No new questions."
+
+
+def pacing_line(state: dict) -> str:
+    """Tells the tutor when a phase has run long. Lessons that never reach a graded check teach nothing
+    the learner model can use, so the budget pushes toward the check."""
+    budget = phases.turn_budget(state["phase"], state["mode"])
+    used = state.get("phase_turns", 0)
+    check = state.get("check")
+    if budget is None or used < budget or (check and not check.get("resolved")):
+        return ""
+    nxt = {
+        phases.PROBE: "EXPLAIN",
+        phases.EXPLAIN: "EXAMPLES",
+        phases.EXAMPLES: "CHECK",
+        phases.DIAGNOSE: "CHECK",
+        phases.FORMAL: "DONE" if state["mode"] == "have_to" else "MAKE_SOMETHING or DONE",
+        phases.MAKE_SOMETHING: "DONE",
+    }[state["phase"]]
+    return (
+        f"Pacing: the learner has replied {used} times in this phase (budget {budget}). Respond to their last "
+        f"message in at most two sentences and call advance_phase(to='{nxt}') in this turn. Do not open a new "
+        "sub-topic or ask another question in this phase."
+    )
 
 
 def sim_status_line(conn: sqlite3.Connection, state: dict, concept: dict) -> str:
@@ -140,6 +170,7 @@ def build_system_prompt(conn: sqlite3.Connection, state: dict) -> str:
         style_rules=STYLE_RULES.get(state["style"], ""),
         phase=state["phase"],
         phase_goal=phase_goal(state["phase"], state["mode"], state),
+        pacing=pacing_line(state),
         sim_status=sim_status_line(conn, state, concept),
         check_status=check_status,
         router_guidance=guidance,
