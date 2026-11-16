@@ -12,7 +12,7 @@ Done on the `product-v2` branch (FEYNMAN_DESIGN §13): retrieval-first reviews, 
 
 Before anything else:
 1. **Use it for two weeks and read the four measures in FEYNMAN_DESIGN §13.10**, first of all whether lessons now reach a graded check.
-2. **Run `make eval --only judge,tutor` once** on the new judge prompt and tutor rules. Nothing in this branch was run against the live model: the tests use the scripted `FakeLLM`. The judge eval set labels are still drafts.
+2. **Run `cd backend && uv run python -m evals.run_evals --only judge,tutor` once** on the new judge prompt and tutor rules. Nothing in this branch was run against the live model: the tests use the scripted `FakeLLM`. The judge eval set labels are still drafts.
 3. **Try `JUDGE_SAMPLES=3`** on the judge eval and compare agreement and cost.
 4. **Tune** the reply budgets (`tutor/phases.py:TURN_BUDGET`) and the pass penalty from real sessions.
 
