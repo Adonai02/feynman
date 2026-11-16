@@ -170,3 +170,27 @@ def test_usage_summary_for_one_session(deps, conn):
     assert [(r["purpose"], r["calls"]) for r in repo.usage_summary(conn, 1)] == [("sidechat", 2)]
     assert [(r["purpose"], r["calls"]) for r in repo.usage_summary(conn, 2)] == [("tutor", 1)]
     assert sum(r["calls"] for r in repo.usage_summary(conn)) == 4
+
+
+def test_dropped_connection_is_retried(monkeypatch):
+    import httpx
+
+    client = GeminiClient("key", max_retries=2)
+    calls = []
+
+    def flaky(**kw):
+        calls.append(1)
+        if len(calls) < 3:
+            raise httpx.ConnectError("connection reset")
+        return gemini_response(prompt_token_count=10, candidates_token_count=2)
+
+    monkeypatch.setattr(client._client.models, "generate_content", flaky)
+    monkeypatch.setattr(client_mod.time, "sleep", lambda s: None)
+    msg = [Message(role="user", parts=[Part(text="hi")])]
+    assert client.generate(purpose="tutor", model="gemini-3.1-pro-preview", messages=msg).text == "ok"
+    assert len(calls) == 3
+
+    calls.clear()
+    monkeypatch.setattr(client._client.models, "generate_content", lambda **kw: (_ for _ in ()).throw(httpx.ReadTimeout("slow")))
+    with pytest.raises(client_mod.LLMError, match="could not reach Gemini"):
+        client.generate(purpose="tutor", model="gemini-3.1-pro-preview", messages=msg)
