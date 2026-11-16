@@ -7,7 +7,7 @@ Feynman stores everything locally in two SQLite files under `FEYNMAN_DATA_DIR` (
 | `feynman.db` | Courses, slides, concepts, the learner model, sessions, transcripts, LLM call log | **No.** This is the durable record |
 | `checkpoints.db` | LangGraph state of the tutor, so an open session can resume | Yes, but open sessions lose their place |
 
-The schema is built by the migrations in `backend/feynman/db/migrations/` (`001_init.sql` … `005_llm_payloads.sql`), applied in order at startup (`db/conn.py:migrate`); `schema_version` records which ones ran. Data access lives in `backend/feynman/db/repo.py`. Times are ISO-8601 UTC strings; booleans are `0`/`1`; columns ending in `_json` hold JSON text.
+The schema is built by the migrations in `backend/feynman/db/migrations/` (`001_init.sql` … `006_spaced_passes_confidence.sql`), applied in order at startup (`db/conn.py:migrate`); `schema_version` records which ones ran. Data access lives in `backend/feynman/db/repo.py`. Times are ISO-8601 UTC strings; booleans are `0`/`1`; columns ending in `_json` hold JSON text.
 
 Open it directly with `sqlite3 data/feynman.db`.
 
@@ -141,9 +141,10 @@ The learner's mastery and review schedule per concept. Only `learner/mastery.py`
 | Column | Description |
 |---|---|
 | `concept_id` | Concept (one row each) |
-| `mastery` | `unseen`, `learning`, `passed_once` or `mastered`; `mastered` needs a pass in a later session on a later day |
-| `passed_once_session_id` | Session of the first pass, to enforce the delayed-pass rule |
-| `passed_once_at` | Time of the first pass |
+| `mastery` | `unseen`, `learning`, `passed_once` (1 or 2 spaced passes) or `mastered` (3) |
+| `spaced_passes` | Passed checks that counted: each in a different session and on a later day than the one before. A failed check takes one away (migration 006) |
+| `passed_once_session_id` | Session of the last result that counted (the last counted pass, or the last fail), so the next pass can be checked for "different session" |
+| `passed_once_at` | Time of that result, for "later day" |
 | `fsrs_card_json` | FSRS spaced-repetition card (stability, difficulty, reps, lapses, …) |
 | `due_at` | Next review time (capped before the exam in have-to mode) |
 | `last_review_at` | Last time a check on it was resolved |
@@ -184,6 +185,9 @@ Every graded answer: the only evidence that changes mastery.
 | `prior_state_json` | Concept state before this check, so an override can undo it |
 | `learner_override` | Learner's own verdict (1 pass / 0 fail) when they disagree with the judge |
 | `override_reason` | Why they overrode it; used to measure judge quality |
+| `confidence` | `low`, `medium` or `high`: what the learner said about their answer before seeing the grade; null for older rows (migration 006) |
+| `reference_answer` | The correct answer written together with the question; the judge grades against it |
+| `uncertain` | 1 when the score was within 0.1 of the pass mark, or repeated judge runs disagreed |
 | `created_at` | When it was graded |
 
 ### `errors`

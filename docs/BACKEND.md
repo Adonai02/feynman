@@ -127,6 +127,8 @@ Model roles (`config.py`, overridable in `.env`):
 | `TUTOR_MODEL` | `gemini-3.1-pro-preview` | Tutor dialogue, open-topic research |
 | `UTILITY_MODEL` | `gemini-3.8-flash` | Figure descriptions, extraction, merge, rubrics, check questions, judge, web search |
 | `CHEAP_MODEL` | `gemini-3.5-flash-lite` | Side chats |
+| `JUDGE_MODEL` | empty = `UTILITY_MODEL` | Grading only. Separate so the one writer of mastery does not change when the utility model does |
+| `JUDGE_SAMPLES` | `1` | Judge runs per answer. Above 1 the middle verdict is kept and disagreement marks the grade uncertain; costs that many judge calls |
 | `THINKING_LEVELS` | `{}` | JSON map from LLM purpose to thinking level, e.g. `{"sidechat":"low"}`. Purposes not listed use the model's default (high, dynamic, on Gemini 3). Not every model accepts every level; an unsupported one fails as an API error |
 
 Model ids change often; verify against https://ai.google.dev/gemini-api/docs/models.
@@ -160,17 +162,20 @@ Every table and column is described in [`DATABASE.md`](DATABASE.md). Main tables
 ### Mastery (`mastery.py`) — the only writer of `concept_state.mastery`
 
 ```
-pass:  unseen | learning ──▶ passed_once
-       passed_once ──▶ mastered   only if: different session AND later calendar day
-fail:  any ──▶ learning           (passed_once_session_id/at reset)
+pass:  spaced_passes 0 ──▶ 1                       (passed_once)
+       spaced_passes n ──▶ n + 1   only if: different session AND later calendar day than the last counted result
+       spaced_passes ≥ 3 (MASTERY_PASSES) ──▶ mastered, otherwise passed_once
+fail:  any ──▶ learning, spaced_passes − 1 (not below 0)
 ```
+
+Why three: FEYNMAN_DESIGN §13.3. A pass on the same day as a fail lifts the concept out of `learning` but does not add a spaced pass.
 
 - `apply_check_result(conn, check_id)` refuses non-final checks.
 - It stores the pre-check state on the check (`prior_state_json`) so `apply_override()` can restore it and re-apply with the learner's verdict. Only the latest final check of a concept can be overridden.
 
 ### Scheduling (`scheduler.py`)
 
-FSRS (`fsrs` package; card stored as JSON). Rating per resolved check: fail → Again; pass on attempt 2 → Hard; pass on attempt 1 → Good, or Easy if score ≥ 0.9. In have-to mode with an exam date, `due_at` is capped at 09:00 the day before the exam.
+FSRS (`fsrs` package; card stored as JSON). Rating per resolved check: fail → Again; pass on attempt 2, or a pass the learner marked as a guess → Hard; pass on attempt 1 → Good, or Easy if score ≥ 0.9. In have-to mode with an exam date, `due_at` is capped at 09:00 on the day that lies 15% of the remaining days before the exam, and at the latest the day before (`EXAM_GAP_FRACTION`, FEYNMAN_DESIGN §13.6).
 
 ### Teaching style (`policy.py`, FEYNMAN_DESIGN §6)
 
@@ -188,9 +193,9 @@ FSRS (`fsrs` package; card stored as JSON). Rating per resolved check: fail → 
 
 ## 6. Checks (`checks/`)
 
-- `generate.py`: rubric per concept (key ideas + misconceptions), cached in `rubrics`, grounded in the concept's pages (or a web search for open topics); one question per check item (quiz / explain_back / diagnostic), preferring the lecturer's harvested questions.
-- `judge.py`: `JudgeVerdict{score, rubric_hits, misconceptions, failure_type, error_description, feedback_for_tutor}` at temperature 0. "I understand"-type answers must score 0.
-- `grading.grade_attempt()`: persists the attempt, closes open `router_log` rows for the concept (`resolved` = this attempt passed), logs `errors` + a new `router_log` row on failure, and calls `apply_check_result` when the item is **final**: passed, diagnostic (one attempt), or second attempt (`MAX_ATTEMPTS = 2`). Pass threshold: `JUDGE_PASS_THRESHOLD` (0.7).
+- `generate.py`: rubric per concept (key ideas + misconceptions), cached in `rubrics`, grounded in the concept's pages (or a web search for open topics); one question per check item (quiz / explain_back / diagnostic), preferring the lecturer's harvested questions. `make_check_question` returns the question **and a reference answer**, and is given the questions already asked on the concept so it writes a different one.
+- `judge.py`: `JudgeVerdict{reasoning, ideas[{idea, evidence, demonstrated}], misconceptions, failure_type, error_description, feedback_for_tutor}` at temperature 0. The judge reasons first and decides each numbered key idea separately; `score_verdict()` computes the score in code: share of key ideas demonstrated minus 0.25 per misconception. (A verdict with no `ideas` falls back to its own `score`/`rubric_hits`; tests use that.) "I understand"-type answers demonstrate nothing.
+- `grading.grade_attempt()`: runs the judge (`JUDGE_SAMPLES` times, keeping the middle verdict), marks the grade `uncertain` when the score is within 0.1 of the pass mark or the runs disagree, stores the learner's `confidence` and the `reference_answer`, persists the attempt, closes open `router_log` rows for the concept (`resolved` = this attempt passed), logs `errors` + a new `router_log` row on failure, and calls `apply_check_result` when the item is **final**: passed, diagnostic (one attempt), or second attempt (`MAX_ATTEMPTS = 2`). Pass threshold: `JUDGE_PASS_THRESHOLD` (0.7).
 
 ---
 
@@ -223,7 +228,7 @@ Messages in state are dicts with a `source` tag: `learner`, `system` (notes the 
 | `log_tangent(text)` | ✓ | ✓ | Saved to `tangents` |
 | `read_learner_summary()` | | ✓ | |
 | `start_check(kind, prereq_id?)` | ✓ | | `diagnostic` only in PREREQ_CHECK; `quiz`/`explain_back` only in CHECK |
-| `submit_answer_for_grading()` | ✓ | | **No arguments:** grades the learner's own messages since the question, verbatim |
+| `submit_answer_for_grading()` | ✓ | | **No arguments:** grades the learner's own messages since the question, verbatim, with the confidence they sent. The result tells the tutor to explain a pass the learner was unsure of, and to spell out the contrast after a confident error; once the check is resolved it also carries the reference answer |
 | `show_simulation(idea?)` | ✓ | | Only in EXAMPLES, or DIAGNOSE after a `wrong_model` failure; once per lesson; see §8a |
 | `advance_phase(to, reason)` | ✓ | | Validated by `phases.py` |
 
@@ -243,7 +248,11 @@ FORMAL       → CHECK | MAKE_SOMETHING | DONE
 MAKE_SOMETHING → DONE
 ```
 
-Guards: no leaving a phase with an open check; PREREQ_CHECK can't be left with pending diagnostics; FORMAL needs a passed check in this run; MAKE_SOMETHING is want-to only; DONE needs a graded check, and in have-to mode a pass also needs FORMAL.
+Guards: no leaving a phase with an open check; PREREQ_CHECK can't be left with pending diagnostics; FORMAL needs a passed check in this run; MAKE_SOMETHING is want-to only; DONE needs a graded check, and in have-to mode a pass also needs FORMAL (not in a review).
+
+**Reviews.** `session/outer.py:is_review` is true for a concept that is `passed_once` or `mastered`, or `learning` with a resolved non-diagnostic check (taught before). A review enters at `CHECK` with `state.review = True` and no prerequisite diagnostics; a pass goes straight to `DONE`. The tutor is told not to name or recap the concept before the answer (FEYNMAN_DESIGN §13.1).
+
+**Pacing.** `phases.TURN_BUDGET` gives each teaching phase a number of learner replies per mode. `await_learner` counts them in `state.phase_turns` (reset on every phase change); past the budget `prompt.pacing_line` adds a "Pacing:" instruction telling the tutor to answer briefly and advance. It never blocks the learner (§13.2).
 
 ### Router (`router.py`, FEYNMAN_DESIGN §8.2)
 
@@ -253,7 +262,7 @@ Guards: no leaving a phase with an open check; PREREQ_CHECK can't be left with p
 
 ## 8. Sessions (`session/`)
 
-- `planner.propose_plan()`: due reviews first (most overdue first), then unseen concepts in syllabus order whose prereqs are not `learning` (promoted background concepts are excluded), sized to the time budget (8 min/review, 15 min/new). Mode = course default.
+- `planner.propose_plan()`: due reviews first (most overdue first), then unseen concepts in syllabus order whose prereqs are not `learning` (promoted background concepts are excluded), sized to the time budget (8 min/review, 15 min/new). Mode = course default. With `practice=True` it proposes a practice exam instead: every studied concept, weakest first, due or not (§13.6).
 - `outer.SessionRunner`: `create` → `start(concept_ids, mode)` → `send(text)` / `retry()` / `end()`. On each concept: promote external prereqs, compute style and entry phase, seed state, run the graph until it interrupts or ends; on DONE emit `concept_done`, advance `current_index`, start the next concept or finish the session. A per-session lock rejects concurrent turns. Every event is persisted in `session_events` so the Study screen can reload. Starting a session closes the course's other open sessions (`repo.close_open_sessions`): `ended_at` becomes their last event's time and they get a `session_done` event with reason `superseded by session N`, so sessions the learner never ended don't stay open.
 - `sidechat/chat.py`: a plain tool loop on `CHEAP_MODEL` with read-only tools; history in `sidechat_messages`; events persisted on the `side` channel. A session can have several **threads**: each has its own history, and every side event carries `thread` (events from before threads existed count as thread 1). The route refuses side chat with **409** while a graded check is open, because a side answer could hand over the check's answer (FEYNMAN_DESIGN §5.3).
 
@@ -278,24 +287,27 @@ All under `/api`. Streaming endpoints return `text/event-stream` (`data: {json}`
 
 | Method | Path | Purpose |
 |---|---|---|
-| GET | `/health` | Key set? Model ids |
+| GET | `/health` | Key set (`gemini_key_set`), where it comes from (`gemini_key_source`: `env`, `app` or null), model ids |
+| PUT | `/settings/gemini-key` | `{key}` → checks it with Google (a free metadata call) and saves it to `data/gemini_api_key` (owner-readable). 409 when a key is set in the environment, which always wins |
+| GET | `/today` | Per course: `due`, `due_names`, `new_ready`, `next_new`, `next_due_at`, `concepts`, `resume {session_id, concept, last_event_at}`, `last_check_at` |
 | GET / POST | `/courses` | List (with mastery counts) / create `{name, exam_date?, default_mode?}` |
-| GET / PATCH | `/courses/{id}` | Course + documents / update name, exam date, default mode |
+| GET / PATCH / DELETE | `/courses/{id}` | Course + documents / update name, exam date, default mode / delete it with its syllabus, progress, sessions, PDFs and rendered pages (LLM usage rows stay) |
 | POST | `/courses/{id}/documents` | Multipart `files` (PDF only) → background ingestion |
 | GET | `/courses/{id}/documents` | Status, progress, errors |
 | POST | `/documents/{id}/retry` | Re-run a failed ingestion |
+| DELETE | `/documents/{id}` | Remove a deck and its pages; concepts and progress stay. 409 while it is processing |
 | GET / PUT | `/courses/{id}/concepts` | Syllabus (with `sim_idea`, `sim_status`) / replace it (`{concepts:[{key, name, summary, prereq_keys, external_prereqs, page_ids?, sim_idea?}], accept}`; an omitted `sim_idea` keeps the stored one, a changed one discards the built simulation; list order = syllabus order; omitted concepts are archived; cycles rejected) |
 | GET | `/pages/{id}`, `/pages/{id}/image` | Slide text, figure description, PNG |
 | GET | `/courses/{id}/pages/lookup?short_name=&page_no=` | Resolve a citation |
 | POST | `/topics` | `{request}` → open-topic course with drafted concepts |
-| POST | `/courses/{id}/sessions` | `{minutes?}` → `{session_id, proposal}` |
+| POST | `/courses/{id}/sessions` | `{minutes?, practice?}` → `{session_id, proposal}`; `practice` plans a practice exam |
 | POST | `/sessions/{id}/start` | SSE · `{concept_ids, mode}` |
-| POST | `/sessions/{id}/messages` | SSE · `{text?, sim_events?}` (at least one; ≤ 50 events, ≤ 20 KB) |
+| POST | `/sessions/{id}/messages` | SSE · `{text?, sim_events?, confidence?}` (text or events required; ≤ 50 events, ≤ 20 KB; `confidence` is `low`, `medium` or `high` and is stored with the graded answer) |
 | POST | `/sessions/{id}/retry` | SSE · resume a failed turn |
 | POST | `/sessions/{id}/end` | End early |
 | POST | `/sessions/{id}/sidechat` | SSE · `{text, thread?}`; no `thread` starts a new one. 409 while a check is open |
 | GET | `/sessions/{id}` | Session, persisted events, tutor state (`phase`, `awaiting_learner`, `can_retry`, `open_check {kind, concept, attempts}` or null) |
-| GET | `/courses/{id}/sessions` | Recent started sessions, newest first: `concepts` (names in plan order), `current_index`, `ended_at`, `last_event_at`. Open ones (`ended_at` null) can be resumed |
+| GET | `/courses/{id}/sessions` | Up to 50 started sessions, newest first: `concepts` (names in plan order), `current_index`, `ended_at`, `last_event_at`, `cost_usd`, `checks`, `checks_passed`. Open ones (`ended_at` null) can be resumed |
 | POST | `/checks/{id}/override` | `{passed, reason}` |
 | GET | `/courses/{id}/progress` | Per-concept state, last check, recent errors, router stats |
 | GET / PATCH | `/courses/{id}/tangents`, `/tangents/{id}` | List / promote or dismiss |
@@ -304,7 +316,7 @@ All under `/api`. Streaming endpoints return `text/event-stream` (`data: {json}`
 | GET | `/usage` | LLM calls, tokens and cost by purpose and model (`repo.usage_summary`) |
 | GET | `/sessions/{id}/usage` | The same for one study session |
 
-**Event types** (main channel unless noted): `concept_started {concept_id, name, index, total, style, phase}`, `message {role: tutor|learner|assistant, text}`, `phase {phase, reason}`, `check_started {kind, question, concept}`, `check_result {check_id, concept, kind, passed, final, score, attempt_no, mastery, due_at, failure_type}`, `sources {sources}`, `tangent {text}`, `simulation {sim_id, concept, title, prediction_prompt}`, `sim_report {count}`, `concept_done {concept_id, mastery, due_at}`, `session_done`, `error {message, retryable?}`; stream-only: `awaiting_learner`, `end`. The side chat uses `message`, `sources`, `tangent`, `error`, each with `thread`.
+**Event types** (main channel unless noted): `concept_started {concept_id, name, index, total, style, phase, review}`, `message {role: tutor|learner|assistant, text}`, `phase {phase, reason}`, `check_started {kind, question, concept}`, `check_result {check_id, concept, kind, passed, final, score, attempt_no, mastery, spaced_passes, passes_needed, due_at, failure_type, confidence, uncertain, key_ideas}` (`key_ideas` is `[{idea, shown}]` once the check is resolved and null before, so a first failed attempt does not reveal the answer), `sources {sources}`, `tangent {text}`, `simulation {sim_id, concept, title, prediction_prompt}`, `sim_report {count}`, `concept_done {concept_id, mastery, due_at}`, `session_done`, `error {message, retryable?}`; stream-only: `awaiting_learner`, `end`. The side chat uses `message`, `sources`, `tangent`, `error`, each with `thread`.
 
 When `frontend/dist` exists, `main.py` also serves the built SPA (unknown `/api/*` paths still 404).
 
@@ -312,18 +324,18 @@ When `frontend/dist` exists, `main.py` also serves the built SPA (unknown `/api/
 
 ## 10. Configuration
 
-`.env` at the repo root (see `.env.example`): `GEMINI_API_KEY`, `FEYNMAN_DATA_DIR` (relative paths resolve from the repo root), `TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`, `THINKING_LEVELS`, `FEYNMAN_EVAL_PDF_DIR`. Other knobs in `config.py`: `render_dpi`, `judge_pass_threshold`, `default_session_minutes`, `minutes_per_review`, `minutes_per_new_concept`, `max_tool_rounds_per_turn`, `describe_workers`, `sims_enabled`, `sim_wait_seconds`.
+`.env` at the repo root (see `.env.example`): `GEMINI_API_KEY`, `FEYNMAN_DATA_DIR` (relative paths resolve from the repo root), `TUTOR_MODEL`, `UTILITY_MODEL`, `CHEAP_MODEL`, `JUDGE_MODEL`, `JUDGE_SAMPLES`, `THINKING_LEVELS`, `FEYNMAN_EVAL_PDF_DIR`. Other knobs in `config.py`: `render_dpi`, `judge_pass_threshold`, `default_session_minutes`, `minutes_per_review`, `minutes_per_new_concept`, `max_tool_rounds_per_turn`, `describe_workers`, `sims_enabled`, `sim_wait_seconds`.
 
 ---
 
 ## 11. Testing and evals
 
 - `make test` → `pytest` with `FakeLLM` (no network). `tests/conftest.py` provides `deps` (temp data dir), `conn`, and helpers (`make_course`, `make_concept` with a slide page, `make_session`, `insert_final_check`).
-  - `test_learner.py`: mastery transitions, delayed pass, overrides, FSRS mapping, exam cap, policy, planner.
-  - `test_tutor.py`: a full scripted lesson through the graph (diagnostic, refused phase jumps, "makes sense", two failures → DIAGNOSE, router resolution, FORMAL before DONE), verbatim grading, retry after LLM failure.
+  - `test_learner.py`: mastery transitions, three spaced passes, the one-pass penalty, overrides, FSRS mapping (including confidence), exam cap and its spacing, policy, planner, practice exam.
+  - `test_tutor.py`: a full scripted lesson through the graph (diagnostic, refused phase jumps, "makes sense", two failures → DIAGNOSE, router resolution, FORMAL before DONE), verbatim grading, retry after LLM failure, retrieval-first reviews, pacing, per-idea scoring with confidence and a reference answer, varied questions.
   - `test_sims.py`: contract checks, the generation ladder (which model on which rung, repair prompts, outage handling), one chain per concept per session, the tool's slots, an end-to-end session with simulation actions, backfill.
   - `test_verify.py`: the real headless check on good and broken pages (skipped without Chromium).
-  - `test_api.py`: upload → ingestion → concept editing → session over SSE → side chat isolation and threads → side chat 409 while a check is open → override; deck merging; failed ingestion + retry; open topics; validation.
+  - `test_api.py`: upload → ingestion → concept editing → session over SSE → side chat isolation and threads → side chat 409 while a check is open → override; `/today`, deleting a deck and a course, saving a key from the app; deck merging; failed ingestion + retry; open topics; validation.
 - `make eval` → `evals/run_evals.py` against live Gemini, each run in a fresh `evals/results/<stamp>/`:
   - extraction vs `evals/golden/psr_week3_concepts.json` (target ≥ 14/16 concepts, ≥ 70% page overlap, figure descriptions present);
   - judge vs `evals/judge_set.jsonl` (target ≥ 85% agreement; labels are drafts until the owner reviews them);
