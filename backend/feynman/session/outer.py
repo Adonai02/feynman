@@ -92,7 +92,9 @@ class SessionRunner:
                 conn.close()
             yield from self._start_concept(session_id, 0)
 
-    def send(self, session_id: int, text: str, sim_events: list[dict] | None = None) -> Iterator[dict]:
+    def send(
+        self, session_id: int, text: str, sim_events: list[dict] | None = None, confidence: str | None = None
+    ) -> Iterator[dict]:
         text = text.strip()
         if not text and not sim_events:
             raise SessionError("Empty message.")
@@ -106,7 +108,7 @@ class SessionRunner:
                 yield self._event(session_id, {"type": "sim_report", "count": len(sim_events)})
             if text:
                 yield self._event(session_id, {"type": "message", "role": "learner", "text": text})
-            yield from self._run(session_id, concept_id, Command(resume={"text": text, "sim_events": sim_events}))
+            yield from self._run(session_id, concept_id, Command(resume={"text": text, "sim_events": sim_events, "confidence": confidence}))
 
     def retry(self, session_id: int) -> Iterator[dict]:
         """Resume a turn that failed mid-way (e.g. an LLM error)."""

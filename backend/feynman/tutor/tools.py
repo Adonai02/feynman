@@ -14,6 +14,7 @@ from feynman.checks.generate import get_or_create_rubric, make_check_question
 from feynman.checks.grading import grade_attempt
 from feynman.db import repo
 from feynman.deps import Deps
+from feynman.learner.mastery import MASTERY_PASSES
 from feynman.learner.policy import teaching_style
 from feynman.learner.summary import learner_summary
 from feynman.llm.types import ToolSpec
@@ -193,13 +194,15 @@ def t_start_check(deps: Deps, state: dict, args: dict) -> ToolResult:
         rubric = get_or_create_rubric(
             conn, deps.llm, deps.settings.utility_model, target, state["mode"], search_model=deps.settings.utility_model
         )
-        question = make_check_question(conn, deps.llm, deps.settings.utility_model, target, kind, rubric)
+        item = make_check_question(conn, deps.llm, deps.settings.utility_model, target, kind, rubric)
+        question = item.question
     finally:
         conn.close()
 
     new_check = {
         "kind": kind,
         "question": question,
+        "reference_answer": item.reference_answer,
         "rubric_id": rubric["id"],
         "target_concept_id": target_id,
         "target_name": target["name"],
@@ -244,8 +247,11 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
         result = grade_attempt(
             conn,
             deps.llm,
-            model=deps.settings.utility_model,
+            model=deps.settings.grader_model,
             pass_threshold=deps.settings.judge_pass_threshold,
+            confidence=state.get("answer_confidence"),
+            reference_answer=check.get("reference_answer"),
+            samples=deps.settings.judge_samples,
             concept_id=check["target_concept_id"],
             session_id=state["session_id"],
             kind=check["kind"],
@@ -272,8 +278,15 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
                 "score": result["score"],
                 "attempt_no": attempt_no,
                 "mastery": result["mastery"],
+                "spaced_passes": result["spaced_passes"],
+                "passes_needed": MASTERY_PASSES,
                 "due_at": result["due_at"],
                 "failure_type": result["failure_type"],
+                "confidence": result["confidence"],
+                "uncertain": result["uncertain"],
+                # Which key ideas the answer showed. Only once the check is resolved: on a first failed
+                # attempt this list would hand over the answer.
+                "key_ideas": result["key_ideas"] if result["final"] else None,
             }
         ]
         response: dict[str, Any] = {
@@ -284,7 +297,11 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
             "rubric_hits": result["rubric_hits"],
             "misconceptions": result["misconceptions"],
             "feedback_for_tutor": result["feedback_for_tutor"],
+            "learner_confidence": result["confidence"],
         }
+        if result["final"] and check.get("reference_answer"):
+            response["reference_answer"] = check["reference_answer"]
+        confidence_note = _confidence_note(result["passed"], result["final"], result["confidence"])
 
         if check["kind"] == "diagnostic":
             pending = [p for p in state.get("prereqs_pending", []) if p["id"] != check["target_concept_id"]]
@@ -339,13 +356,31 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
             events.append({"type": "phase", "phase": phases.DIAGNOSE, "reason": "check failed twice"})
             response["phase"] = phases.DIAGNOSE
             response["instruction"] = (
-                "Both attempts failed; the lesson is now in DIAGNOSE. Show a complete worked example of the answer, "
-                "then ask the learner to explain each step in their own words. Then apply this guidance: "
-                f"{guidance} Afterwards go to EXAMPLES or CHECK (a new check), or DONE if the learner needs a break."
+                "Both attempts failed; the lesson is now in DIAGNOSE. Show a complete worked example of the answer "
+                "(use reference_answer), then ask the learner to explain each step in their own words. Then apply "
+                f"this guidance: {guidance} Afterwards go to CHECK for a new question (it will differ from this "
+                "one, so the worked example cannot serve as its answer), or DONE if the learner needs a break."
             )
+        if confidence_note and "instruction" in response:
+            response["instruction"] += " " + confidence_note
         return ToolResult(response, updates, events)
     finally:
         conn.close()
+
+
+def _confidence_note(passed: bool, final: bool, confidence: str | None) -> str:
+    """Feedback follows what the learner believed about their answer (FEYNMAN_DESIGN.md §13.5)."""
+    if passed and confidence == "low":
+        return (
+            "The learner was right but unsure. A correct answer given without confidence is easily lost, so "
+            "explain in two or three sentences why it is right; do not only confirm it."
+        )
+    if not passed and final and confidence == "high":
+        return (
+            "The learner was sure and wrong. Make the contrast explicit: state what they believed, what is "
+            "actually the case, and the reason, then have them restate it."
+        )
+    return ""
 
 
 def t_show_simulation(deps: Deps, state: dict, args: dict) -> ToolResult:

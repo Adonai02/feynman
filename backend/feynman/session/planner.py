@@ -13,7 +13,11 @@ def propose_plan(
     course_id: int,
     minutes: int | None = None,
     now: datetime | None = None,
+    practice: bool = False,
 ) -> dict:
+    """`practice` proposes a practice exam instead: everything studied so far, recalled from memory,
+    whether or not it is due. Practice tests raise exam performance (Yang et al. 2021, g = 0.50 across
+    222 classroom studies) and lower test anxiety (Yang et al. 2023)."""
     now = now or datetime.now(timezone.utc)
     budget = minutes or settings.default_session_minutes
     course = repo.get_course(conn, course_id)
@@ -38,6 +42,15 @@ def propose_plan(
         and all(by_id.get(p, {}).get("state", {}).get("mastery") != "learning" for p in c["prereq_ids"])
     ]
 
+    if practice:
+        # Weakest first, so a short practice exam spends its time where a real exam would hurt most.
+        order = {"learning": 0, "passed_once": 1, "mastered": 2}
+        reviews = sorted(
+            (c for c in concepts if c["state"]["mastery"] != "unseen"),
+            key=lambda c: (order[c["state"]["mastery"]], c["state"]["due_at"] or ""),
+        )
+        new = []
+
     items: list[dict] = []
     used = 0
     for c in reviews:
@@ -53,6 +66,7 @@ def propose_plan(
 
     return {
         "mode": course["default_mode"],
+        "practice": practice,
         "budget_minutes": budget,
         "total_minutes": used,
         "items": items,

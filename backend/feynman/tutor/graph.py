@@ -128,6 +128,7 @@ def build_tutor_graph(deps: Deps, checkpointer):
         return {
             "messages": state["messages"] + added,
             "phase_turns": state.get("phase_turns", 0) + (1 if text.strip() else 0),
+            "answer_confidence": reply.get("confidence") if isinstance(reply, dict) else None,
             "tool_rounds": 0,
             "empty_turns": 0,
         }

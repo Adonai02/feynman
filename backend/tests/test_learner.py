@@ -45,24 +45,33 @@ def test_second_pass_new_session_same_day_does_not_master(conn):
     assert mastery(conn, c) == "passed_once"
 
 
-def test_delayed_pass_in_later_session_masters(conn):
+def test_three_spaced_passes_master_and_two_do_not(conn):
     course = make_course(conn)
     c = make_concept(conn, course, "Dijkstra")
-    s1, s2 = make_session(conn, course), make_session(conn, course)
+    s1, s2, s3 = (make_session(conn, course) for _ in range(3))
     apply_check_result(conn, insert_final_check(conn, c, s1, True), now=DAY1, fuzz=False)
     apply_check_result(conn, insert_final_check(conn, c, s2, True), now=DAY2, fuzz=False)
-    assert mastery(conn, c) == "mastered"
+    state = repo.get_state(conn, c)
+    assert (state["mastery"], state["spaced_passes"]) == ("passed_once", 2)
+    apply_check_result(conn, insert_final_check(conn, c, s3, True), now=DAY2 + timedelta(days=3), fuzz=False)
+    state = repo.get_state(conn, c)
+    assert (state["mastery"], state["spaced_passes"]) == ("mastered", 3)
 
 
-def test_fail_lapses_to_learning(conn):
+def test_fail_lapses_to_learning_and_takes_one_pass_away(conn):
     course = make_course(conn)
     c = make_concept(conn, course, "Dijkstra")
-    s1, s2 = make_session(conn, course), make_session(conn, course)
+    s1, s2, s3 = (make_session(conn, course) for _ in range(3))
     apply_check_result(conn, insert_final_check(conn, c, s1, True), now=DAY1, fuzz=False)
-    apply_check_result(conn, insert_final_check(conn, c, s2, False, attempt_no=2), now=DAY2, fuzz=False)
+    apply_check_result(conn, insert_final_check(conn, c, s2, True), now=DAY2, fuzz=False)
+    day3 = DAY2 + timedelta(days=1)
+    apply_check_result(conn, insert_final_check(conn, c, s3, False, attempt_no=2), now=day3, fuzz=False)
     state = repo.get_state(conn, c)
-    assert state["mastery"] == "learning"
-    assert state["passed_once_session_id"] is None
+    assert (state["mastery"], state["spaced_passes"]) == ("learning", 1)
+    # Recovering in the same session shows the repair worked, but it is not a new spaced success.
+    apply_check_result(conn, insert_final_check(conn, c, s3, True), now=day3 + timedelta(minutes=20), fuzz=False)
+    state = repo.get_state(conn, c)
+    assert (state["mastery"], state["spaced_passes"]) == ("passed_once", 1)
 
 
 def test_non_final_check_cannot_change_mastery(conn):
@@ -106,6 +115,8 @@ def test_rating_mapping():
     assert rating_for(True, 2, 0.95) == Rating.Hard
     assert rating_for(True, 1, 0.8) == Rating.Good
     assert rating_for(True, 1, 0.95) == Rating.Easy
+    assert rating_for(True, 1, 0.95, "low") == Rating.Hard  # right but unsure: see it again sooner
+    assert rating_for(True, 1, 0.95, "high") == Rating.Easy
 
 
 def test_exam_cap_in_have_to_mode():
@@ -115,6 +126,9 @@ def test_exam_cap_in_have_to_mode():
     assert capped.astimezone().date() == date(2026, 10, 11)
     assert cap_due_for_exam(far, now, "2026-10-12", "want_to") == far
     assert cap_due_for_exam(far, now, None, "have_to") == far
+    # Far from the exam the last review sits about 15% of the remaining time before it, not the day before.
+    spaced = cap_due_for_exam(now + timedelta(days=90), now, "2026-12-04", "have_to")  # 60 days away
+    assert spaced.astimezone().date() == date(2026, 11, 25)
     # Exam tomorrow: review is due now, not in the past.
     assert cap_due_for_exam(far, now, "2026-10-06", "have_to") >= now
 
@@ -187,3 +201,15 @@ def test_planner_skips_new_concepts_with_learning_prereqs(conn, deps):
     apply_check_result(conn, insert_final_check(conn, a, s, False, attempt_no=2), now=DAY1, fuzz=False)
     plan = propose_plan(conn, deps.settings, course, minutes=120, now=DAY1)
     assert "Dijkstra" not in [i["name"] for i in plan["items"]]
+
+
+def test_practice_exam_plans_everything_studied_weakest_first(conn, deps):
+    course = make_course(conn, exam_date="2026-12-01")
+    a, b, c = (make_concept(conn, course, n) for n in ("A", "B", "C"))
+    far = "2030-01-01T00:00:00+00:00"
+    conn.execute("UPDATE concept_state SET mastery = 'mastered', due_at = ? WHERE concept_id = ?", (far, a))
+    conn.execute("UPDATE concept_state SET mastery = 'learning', due_at = ? WHERE concept_id = ?", (far, b))
+    conn.commit()
+    assert [i["name"] for i in propose_plan(conn, deps.settings, course)["items"]] == ["C"]  # nothing is due
+    plan = propose_plan(conn, deps.settings, course, practice=True)
+    assert plan["practice"] and [i["name"] for i in plan["items"]] == ["B", "A"]  # not-yet-studied C is left out

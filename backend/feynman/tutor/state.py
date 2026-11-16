@@ -20,6 +20,7 @@ class TutorState(TypedDict, total=False):
     formal_done: bool
     router_guidance: str | None
     sim_shown_id: int | None  # simulation shown in this concept run (at most one)
+    answer_confidence: str | None  # low | medium | high, sent with the learner's latest reply
     tool_rounds: int
     empty_turns: int
 

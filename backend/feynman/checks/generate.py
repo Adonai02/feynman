@@ -18,6 +18,9 @@ class Rubric(BaseModel):
 
 class CheckQuestion(BaseModel):
     question: str
+    # A correct answer, written with the question. Tutors that were given a vetted solution helped;
+    # the one that solved live did not (Bastani et al. 2025; Kestin et al. 2025).
+    reference_answer: str = ""
 
 
 KIND_INSTRUCTIONS = {
@@ -80,13 +83,24 @@ def get_or_create_rubric(
     return _rubric_dict(conn.execute("SELECT * FROM rubrics WHERE id = ?", (cur.lastrowid,)).fetchone())
 
 
+def previous_questions(conn: sqlite3.Connection, concept_id: int, limit: int = 6) -> list[str]:
+    rows = conn.execute(
+        "SELECT prompt FROM checks WHERE concept_id = ? GROUP BY prompt ORDER BY MAX(id) DESC LIMIT ?",
+        (concept_id, limit),
+    ).fetchall()
+    return [r[0] for r in rows]
+
+
 def make_check_question(
     conn: sqlite3.Connection, llm: LLMClient, model: str, concept: dict, kind: str, rubric: dict
-) -> str:
+) -> CheckQuestion:
+    """A new question each time: answering different questions on a concept transfers better than
+    repeating one (Butler et al. 2017), and it stops a remembered answer from passing as understanding."""
     material, _ = concept_material(conn, concept)
     harvested = [
         r[0] for r in conn.execute("SELECT text FROM harvested_questions WHERE concept_id = ?", (concept["id"],))
     ]
+    asked = previous_questions(conn, concept["id"])
     resp = llm.generate(
         purpose="check_item",
         model=model,
@@ -100,13 +114,15 @@ def make_check_question(
                     kind_instructions=KIND_INSTRUCTIONS[kind],
                     key_ideas="\n".join(f"- {k}" for k in rubric["key_ideas"]),
                     harvested="\n".join(f"- {q}" for q in harvested) or "(none)",
+                    asked="\n".join(f"- {q}" for q in asked) or "(none yet)",
                     material=material,
                 )
             )
         ],
         response_schema=CheckQuestion,
     )
-    return resp.parsed.question.strip()
+    item: CheckQuestion = resp.parsed
+    return CheckQuestion(question=item.question.strip(), reference_answer=item.reference_answer.strip())
 
 
 def _rubric_dict(row) -> dict:

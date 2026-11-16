@@ -26,7 +26,7 @@ from pathlib import Path
 import yaml
 from pydantic import BaseModel
 
-from feynman.checks.judge import judge_answer
+from feynman.checks.judge import judge_answer, score_verdict
 from feynman.config import REPO_ROOT, Settings
 from feynman.db import repo
 from feynman.deps import Deps, set_deps
@@ -139,7 +139,7 @@ def eval_judge(deps: Deps) -> dict:
     for r in rows:
         verdict = judge_answer(
             deps.llm,
-            deps.settings.utility_model,
+            deps.settings.grader_model,
             concept={"name": r["concept"]},
             kind="quiz",
             question=r["question"],
@@ -148,13 +148,14 @@ def eval_judge(deps: Deps) -> dict:
             rubric={"key_ideas": r["key_ideas"], "misconceptions": r["misconceptions"]},
             material=r["material"],
         )
-        passed = verdict.score >= deps.settings.judge_pass_threshold
+        score, _ = score_verdict(verdict, r["key_ideas"])
+        passed = score >= deps.settings.judge_pass_threshold
         results.append(
             {
                 "id": r["id"],
                 "expected": r["expected_pass"],
                 "got": passed,
-                "score": verdict.score,
+                "score": score,
                 "agree": passed == r["expected_pass"],
                 "failure_type": verdict.failure_type,
             }

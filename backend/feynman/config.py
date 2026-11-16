@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     tutor_model: str = "gemini-3.1-pro-preview"
     utility_model: str = "gemini-3.8-flash"
     cheap_model: str = "gemini-3.5-flash-lite"
+    # Grading is the only writer of mastery, so it has its own setting: changing the utility model
+    # must not silently change the grader. Empty = use UTILITY_MODEL.
+    judge_model: str = ""
+    # Judge runs per answer. With more than one the middle verdict is kept and disagreement marks the
+    # grade as uncertain. 3 costs three judge calls per attempt.
+    judge_samples: int = 1
     # LLM purpose -> thinking level ("minimal" | "low" | "medium" | "high"), e.g. THINKING_LEVELS={"sidechat":"low"}.
     # Purposes not listed use the model's default. Not every model accepts every level.
     thinking_levels: dict[str, str] = {}
@@ -41,6 +47,10 @@ class Settings(BaseSettings):
     def _resolve_data_dir(cls, v: Path) -> Path:
         # Relative paths in .env are relative to the repo root, not the process cwd.
         return v if v.is_absolute() else (REPO_ROOT / v).resolve()
+
+    @property
+    def grader_model(self) -> str:
+        return self.judge_model or self.utility_model
 
     @property
     def db_path(self) -> Path:
