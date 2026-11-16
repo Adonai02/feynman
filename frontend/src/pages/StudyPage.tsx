@@ -239,6 +239,8 @@ export function StudyPage() {
 
   // A failed turn, or one cut off because the page was left mid-reply (no error event then).
   const lastError = (main.length > 0 && main[main.length - 1].type === 'error') || Boolean(session.tutor?.can_retry)
+  // The backend rejects new messages until the cut-off turn is retried.
+  const needsRetry = Boolean(session.tutor?.can_retry)
   const thread =
     activeThread === null
       ? null
@@ -346,7 +348,8 @@ export function StudyPage() {
               <Composer
                 check={lesson.openCheck}
                 busy={busy}
-                disabled={!session.started_at && !busy}
+                disabled={(!session.started_at && !busy) || needsRetry}
+                needsRetry={needsRetry}
                 simActions={simActions.length}
                 onSend={send}
                 onShareSim={() => send('')}

@@ -8,6 +8,7 @@ interface Props {
   check: OpenCheck | null
   busy: boolean
   disabled: boolean
+  needsRetry: boolean
   simActions: number
   onSend: (text: string) => void
   onShareSim: () => void
@@ -17,7 +18,7 @@ interface Props {
 }
 
 /** The main input. While a check is open it turns into a graded answer box. */
-export function Composer({ check, busy, disabled, simActions, onSend, onShareSim, onClearSim, onSide, onNotice }: Props) {
+export function Composer({ check, busy, disabled, needsRetry, simActions, onSend, onShareSim, onClearSim, onSide, onNotice }: Props) {
   const [text, setText] = useState('')
   const graded = Boolean(check)
 
@@ -46,11 +47,13 @@ export function Composer({ check, busy, disabled, simActions, onSend, onShareSim
 
   const placeholder = busy
     ? 'Waiting for the tutor…'
-    : graded
-      ? check?.kind === 'explain_back'
-        ? 'Explain it in your own words…'
-        : 'Your answer, from memory…'
-      : 'Your answer…'
+    : needsRetry
+      ? 'Retry the last turn first'
+      : graded
+        ? check?.kind === 'explain_back'
+          ? 'Explain it in your own words…'
+          : 'Your answer, from memory…'
+        : 'Your answer…'
 
   return (
     <>
@@ -78,7 +81,7 @@ export function Composer({ check, busy, disabled, simActions, onSend, onShareSim
                 <motion.span key="sim" className="sim-chip" variants={fadeThrough} initial="hidden" animate="shown" exit="gone">
                   <Trend size={12} />
                   {simActions} simulation {simActions === 1 ? 'action' : 'actions'} attached
-                  <button type="button" className="btn link small" disabled={busy} onClick={onShareSim}>
+                  <button type="button" className="btn link small" disabled={busy || disabled} onClick={onShareSim}>
                     Share now
                   </button>
                   <button type="button" className="icon-btn" aria-label="Clear simulation actions" onClick={onClearSim} style={{ width: 22, height: 22 }}>
