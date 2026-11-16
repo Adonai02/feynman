@@ -342,3 +342,73 @@ def test_message_endpoint_accepts_simulation_events_and_rejects_empty(client, fa
     # Valid bodies get past validation (the session simply has not started).
     r = client.post(f"/api/sessions/{sid}/messages", json={"sim_events": [{"name": "reset", "data": {}}]})
     assert r.status_code == 400 and "not started" in r.json()["detail"]
+
+
+def test_today_lists_what_is_due_and_what_is_new(client, conn):
+    from .conftest import insert_final_check, make_concept, make_course, make_session
+
+    course = make_course(conn, "PSR")
+    seen = make_concept(conn, course, "BFS")
+    make_concept(conn, course, "Dijkstra")
+    session = make_session(conn, course)
+    conn.execute("UPDATE sessions SET chosen_plan_json = ? WHERE id = ?", (json.dumps([{"concept_id": seen, "name": "BFS"}]), session))
+    insert_final_check(conn, seen, session, passed=True)
+    conn.execute(
+        "UPDATE concept_state SET mastery = 'passed_once', due_at = '2020-01-01T00:00:00+00:00' WHERE concept_id = ?", (seen,)
+    )
+    conn.commit()
+
+    rows = client.get("/api/today").json()
+    assert len(rows) == 1
+    row = rows[0]
+    assert (row["due"], row["due_names"], row["new_ready"], row["next_new"]) == (1, ["BFS"], 1, "Dijkstra")
+    assert row["resume"]["session_id"] == session and row["resume"]["concept"] == "BFS"
+    assert row["last_check_at"]
+
+    listed = client.get(f"/api/courses/{course}/sessions").json()
+    assert (listed[0]["checks"], listed[0]["checks_passed"]) == (1, 1)
+
+
+def test_delete_document_keeps_concepts_and_delete_course_removes_everything(client, fake_llm, conn, deps):
+    course = client.post("/api/courses", json={"name": "PSR"}).json()
+    fake_llm.handle("describe", describe_handler)
+    fake_llm.queue(
+        "extract",
+        parsed=DeckExtraction(concepts=[ExtractedConcept(name="BFS", summary="s", pages=[1])], questions=[]),
+    )
+    pdf = make_pdf(["Breadth-First Search\nEdges all have the same cost and vertices are explored in order of distance"])
+    client.post(f"/api/courses/{course['id']}/documents", files=[("files", ("w03-01 Search.pdf", pdf, "application/pdf"))])
+    doc = client.get(f"/api/courses/{course['id']}/documents").json()[0]
+    assert doc["status"] == "ready", doc
+    assert (deps.settings.pages_dir / str(doc["id"])).exists()
+
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 200
+    assert client.get(f"/api/courses/{course['id']}/documents").json() == []
+    assert not (deps.settings.pages_dir / str(doc["id"])).exists()
+    assert conn.execute("SELECT COUNT(*) FROM pages_fts").fetchone()[0] == 0
+    concepts = client.get(f"/api/courses/{course['id']}/concepts").json()
+    assert [c["name"] for c in concepts] == ["BFS"] and concepts[0]["page_ids"] == []
+    assert client.delete(f"/api/documents/{doc['id']}").status_code == 404
+
+    assert client.delete(f"/api/courses/{course['id']}").status_code == 200
+    assert client.get(f"/api/courses/{course['id']}").status_code == 404
+    assert conn.execute("SELECT COUNT(*) FROM concepts").fetchone()[0] == 0
+    assert client.get("/api/today").json() == []
+
+
+def test_gemini_key_can_be_saved_from_the_app_unless_the_environment_sets_one(client, deps, tmp_path, fake_llm):
+    from feynman.config import Settings
+    from feynman.deps import Deps, set_deps
+
+    # The default fixture has a key from the environment: the app must not replace it.
+    assert client.get("/api/health").json()["gemini_key_source"] == "env"
+    assert client.put("/api/settings/gemini-key", json={"key": "AIza-new-key-123"}).status_code == 409
+
+    bare = Deps(settings=Settings(_env_file=None, feynman_data_dir=tmp_path / "bare", gemini_api_key=""), _llm=fake_llm)
+    set_deps(bare)
+    assert client.get("/api/health").json()["gemini_key_set"] is False
+    r = client.put("/api/settings/gemini-key", json={"key": "  AIza-new-key-123  "})
+    assert r.status_code == 200 and r.json()["gemini_key_source"] == "app"
+    assert bare.gemini_api_key == "AIza-new-key-123"
+    assert oct(bare.settings.key_path.stat().st_mode)[-3:] == "600"
+    assert client.put("/api/settings/gemini-key", json={"key": "x"}).status_code == 422

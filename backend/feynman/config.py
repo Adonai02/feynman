@@ -51,6 +51,11 @@ class Settings(BaseSettings):
         return self.feynman_data_dir / "checkpoints.db"
 
     @property
+    def key_path(self) -> Path:
+        """A Gemini key entered in the app. The data dir is git-ignored; the file is owner-readable only."""
+        return self.feynman_data_dir / "gemini_api_key"
+
+    @property
     def pdf_dir(self) -> Path:
         return self.feynman_data_dir / "pdfs"
 

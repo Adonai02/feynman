@@ -133,8 +133,13 @@ def list_sessions(course_id: int):
     try:
         rows = conn.execute(
             "SELECT s.id, s.mode, s.chosen_plan_json, s.current_index, s.started_at, s.ended_at, s.created_at,"
-            " (SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id) AS last_event_at"
-            " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL ORDER BY s.id DESC LIMIT 20",
+            " (SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id) AS last_event_at,"
+            " (SELECT SUM(l.cost_usd) FROM llm_calls l WHERE l.session_id = s.id) AS cost_usd,"
+            " (SELECT COUNT(*) FROM checks ch WHERE ch.session_id = s.id AND ch.final = 1 AND ch.kind != 'diagnostic')"
+            "   AS checks,"
+            " (SELECT COUNT(*) FROM checks ch WHERE ch.session_id = s.id AND ch.final = 1 AND ch.kind != 'diagnostic'"
+            "   AND COALESCE(ch.learner_override, ch.passed) = 1) AS checks_passed"
+            " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL ORDER BY s.id DESC LIMIT 50",
             (course_id,),
         ).fetchall()
         out = []
