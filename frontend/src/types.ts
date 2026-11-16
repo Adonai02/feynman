@@ -1,5 +1,33 @@
 export type Mode = 'have_to' | 'want_to'
 export type Mastery = 'unseen' | 'learning' | 'passed_once' | 'mastered'
+export type Confidence = 'low' | 'medium' | 'high'
+
+export interface Health {
+  ok?: boolean
+  gemini_key_set: boolean
+  gemini_key_source: 'env' | 'app' | null
+}
+
+/** One row of GET /today: what there is to do in a course right now. */
+export interface TodayRow {
+  course_id: number
+  name: string
+  mode: Mode
+  exam_date: string | null
+  due: number
+  due_names: string[]
+  new_ready: number
+  next_new: string | null
+  next_due_at: string | null
+  concepts: number
+  resume: { session_id: number; concept: string | null; last_event_at: string | null } | null
+  last_check_at: string | null
+}
+
+export interface KeyIdea {
+  idea: string
+  shown: boolean
+}
 
 export interface Course {
   id: number
@@ -57,6 +85,7 @@ export interface PlanItem {
 
 export interface Proposal {
   mode: Mode
+  practice?: boolean
   budget_minutes: number
   total_minutes: number
   items: PlanItem[]
@@ -106,6 +135,9 @@ export interface SessionSummary {
   ended_at: string | null
   created_at: string
   last_event_at: string | null
+  cost_usd?: number | null
+  checks?: number
+  checks_passed?: number
 }
 
 export interface Page {
@@ -121,10 +153,19 @@ export interface ProgressRow {
   id: number
   name: string
   mastery: Mastery
+  spaced_passes?: number | null
   due_at: string | null
   last_review_at: string | null
   recent_errors: { failure_type: string; description: string; created_at: string }[]
-  last_check: { id: number; score: number; passed: number; learner_override: number | null; created_at: string } | null
+  last_check: {
+    id: number
+    score: number
+    passed: number
+    learner_override: number | null
+    uncertain?: number | boolean | null
+    confidence?: Confidence | null
+    created_at: string
+  } | null
 }
 
 export interface Tangent {

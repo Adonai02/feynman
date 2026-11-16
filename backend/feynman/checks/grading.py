@@ -149,5 +149,6 @@ def grade_attempt(
         "router": router_response,
         "mastery": new_state["mastery"] if new_state else None,
         "spaced_passes": new_state["spaced_passes"] if new_state else None,
+        "counted": new_state["counted"] if new_state else None,
         "due_at": new_state["due_at"] if new_state else None,
     }

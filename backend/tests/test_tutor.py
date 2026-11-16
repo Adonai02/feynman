@@ -334,7 +334,7 @@ def test_grading_scores_per_key_idea_and_carries_confidence_and_reference(deps, 
     result = next(e for e in ev if e["type"] == "check_result")
     assert result["passed"] and result["score"] == 1.0 and result["confidence"] == "low"
     assert result["key_ideas"] == [{"idea": "idea 1", "shown": True}, {"idea": "idea 2", "shown": True}]
-    assert (result["spaced_passes"], result["passes_needed"]) == (1, 3)  # the earlier pass has no date to be later than, so this one does not add
+    assert (result["spaced_passes"], result["passes_needed"], result["counted"]) == (1, 3, False)  # the earlier pass has no date to be later than, so this one does not add
     grading = f.requests[-2]["messages"][-1].parts[0].function_response.response
     assert "right but unsure" in grading["instruction"]
     row = conn.execute("SELECT confidence, reference_answer, uncertain FROM checks WHERE concept_id = ?", (dij,)).fetchone()

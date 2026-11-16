@@ -2,15 +2,12 @@ import { MotionConfig } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { Link, Route, Routes, useLocation } from 'react-router-dom'
 import { api } from './api'
+import { KeySetup } from './components/KeySetup'
 import { CoursePage } from './pages/CoursePage'
 import { Home } from './pages/Home'
 import { PlanPage } from './pages/PlanPage'
 import { StudyPage } from './pages/StudyPage'
-
-interface Health {
-  ok: boolean
-  gemini_key_set: boolean
-}
+import type { Health } from './types'
 
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null)
@@ -22,22 +19,15 @@ export default function App() {
     api<Health>('/health').then(setHealth, () => setDown(true))
   }, [])
 
-  const banners = (
-    <>
-      {down && <div className="banner error">The backend is not reachable. Start it with <code>make dev</code>.</div>}
-      {health && !health.gemini_key_set && (
-        <div className="banner warn">
-          <code>GEMINI_API_KEY</code> is not set. Add it to <code>.env</code> and restart the backend.
-        </div>
-      )}
-    </>
-  )
+  const banners = down && <div className="banner error">The backend is not reachable. Start it with <code>make dev</code>.</div>
+  const keySetup = health && !health.gemini_key_set && <KeySetup onSaved={setHealth} />
 
   return (
     <MotionConfig reducedMotion="user">
       {studying ? (
         <div className="app full">
           {banners}
+          {keySetup && <div className="key-setup-wrap">{keySetup}</div>}
           <Routes>
             <Route path="/sessions/:sessionId" element={<StudyPage />} />
           </Routes>
@@ -51,6 +41,7 @@ export default function App() {
           </header>
           {banners}
           <main className="content">
+            {keySetup && <div className="narrow key-setup-gap">{keySetup}</div>}
             <Routes>
               <Route path="/" element={<Home />} />
               <Route path="/courses/:courseId" element={<CoursePage />} />

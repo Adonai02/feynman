@@ -27,9 +27,20 @@ export interface Segment {
   current: boolean
 }
 
+/** Shown in place of a concept's name while its review is unanswered: naming the idea is part of the recall. */
+export const REVIEW_TITLE = 'Review · from memory'
+
 export interface ConceptBlock {
   key: string
+  /** The real name. Use `title` for display: it stays hidden during an unresolved review. */
   name: string | null
+  title: string | null
+  conceptId: number | null
+  review: boolean
+  /** A graded check of this concept has its final result. */
+  resolved: boolean
+  /** The last final result of a graded (not background) check in this block. */
+  result: StudyEvent | null
   style: string | null
   segments: Segment[]
   done: StudyEvent | null
@@ -60,8 +71,23 @@ export interface SideThread {
   events: StudyEvent[]
 }
 
+export interface PlanEntry {
+  conceptId: number
+  label: string
+  /** The name is withheld (an unresolved review). */
+  hidden: boolean
+}
+
 export interface Lesson {
   concept: StudyEvent | null
+  /** Header title for the current concept; never the name of an unresolved review. */
+  title: string | null
+  /** "Review 2 of 5" while the current concept is a review. */
+  position: string | null
+  review: boolean
+  plan: PlanEntry[]
+  /** For each final check_result (by event index): the concept's pass count before it, when the log shows it. */
+  priorPasses: Record<number, number | null>
   phase: string | null
   blocks: ConceptBlock[]
   steps: Step[]
@@ -77,7 +103,7 @@ export function phaseLabel(phase: string, mode: Mode): string {
   return PHASE_LABEL[phase] ?? phase
 }
 
-function stepSub(phase: string, mode: Mode, hasSim: boolean, open: OpenCheck | null): string {
+function stepSub(phase: string, mode: Mode, hasSim: boolean, open: OpenCheck | null, review = false): string {
   switch (phase) {
     case 'PREREQ_CHECK':
       return 'A quick question on what this builds on'
@@ -88,9 +114,10 @@ function stepSub(phase: string, mode: Mode, hasSim: boolean, open: OpenCheck | n
     case 'EXAMPLES':
       return hasSim ? 'Try it on the right' : 'Worked, then faded'
     case 'CHECK':
+      if (review) return open ? `From memory · attempt ${open.attempt} of 2` : 'From memory · graded'
       return open ? `Graded · attempt ${open.attempt} of 2` : 'Graded · 2 attempts'
     case 'DIAGNOSE':
-      return 'A worked example, then back to examples'
+      return review ? 'Only what you missed' : 'A worked example, then back to examples'
     case 'FORMAL':
       return mode === 'want_to' ? 'As deep as you like' : 'Required for the exam'
     case 'MAKE_SOMETHING':
@@ -139,9 +166,24 @@ export function deriveLesson(main: StudyEvent[], session: Session): Lesson {
   let lastCheck: { at: number; e: StudyEvent } | null = null
   let visited = new Set<string>()
   let ended = Boolean(session.ended_at)
+  const priorPasses: Record<number, number | null> = {}
+  const passesByConcept = new Map<string, number>()
 
+  const newBlock = (key: string, e: StudyEvent | null): ConceptBlock => ({
+    key,
+    name: e?.name ?? null,
+    title: null,
+    conceptId: e?.concept_id ?? null,
+    review: Boolean(e?.review),
+    resolved: false,
+    result: null,
+    style: e?.style ?? null,
+    segments: [],
+    done: null,
+    current: false,
+  })
   const block = () => {
-    if (blocks.length === 0) blocks.push({ key: 'pre', name: null, style: null, segments: [], done: null, current: false })
+    if (blocks.length === 0) blocks.push(newBlock('pre', null))
     return blocks[blocks.length - 1]
   }
   const startSegment = (b: ConceptBlock, p: string, at: number) => {
@@ -159,7 +201,7 @@ export function deriveLesson(main: StudyEvent[], session: Session): Lesson {
         concept = e
         phase = e.phase
         visited = new Set([e.phase])
-        const b: ConceptBlock = { key: `c${i}`, name: e.name, style: e.style ?? null, segments: [], done: null, current: false }
+        const b = newBlock(`c${i}`, e)
         blocks.push(b)
         startSegment(b, e.phase, i)
         continue
@@ -186,6 +228,14 @@ export function deriveLesson(main: StudyEvent[], session: Session): Lesson {
           info.used = e.attempt_no ?? info.used + 1
           info.closed = Boolean(e.final)
         }
+        if (e.final) {
+          priorPasses[i] = passesByConcept.get(e.concept) ?? null
+          if (typeof e.spaced_passes === 'number') passesByConcept.set(e.concept, e.spaced_passes)
+          if (e.kind !== 'diagnostic') {
+            block().resolved = true
+            block().result = e
+          }
+        }
         break
       case 'simulation':
         simsById.set(e.sim_id, { simId: e.sim_id, title: e.title, prediction: e.prediction_prompt, at: i })
@@ -196,9 +246,17 @@ export function deriveLesson(main: StudyEvent[], session: Session): Lesson {
     b.segments[b.segments.length - 1].events.push({ e, i })
   }
 
+  // Once the session is over nothing is left to recall, so names are shown.
+  const hidden = (b: ConceptBlock) => b.review && !b.resolved && !ended
   for (const b of blocks) {
+    b.title = hidden(b) ? REVIEW_TITLE : b.name
     for (const s of b.segments) {
-      s.label = s.phase === 'PREREQ_CHECK' && s.events[0]?.e.concept ? `Background check · ${s.events[0].e.concept}` : phaseLabel(s.phase, mode)
+      s.label =
+        s.phase === 'PREREQ_CHECK' && s.events[0]?.e.concept && !b.review
+          ? `Background check · ${s.events[0].e.concept}`
+          : b.review && s.phase === 'CHECK'
+            ? 'Recall'
+            : phaseLabel(s.phase, mode)
       s.summary = summarize(s.phase, s.events)
     }
   }
@@ -229,11 +287,37 @@ export function deriveLesson(main: StudyEvent[], session: Session): Lesson {
 
   const sims = [...simsById.values()].sort((a, b) => a.at - b.at)
   const conceptSims = concept ? sims.filter((s) => s.at > main.indexOf(concept as StudyEvent)) : sims
+
+  // The session plan as the rail shows it. A review keeps its name back until its check is resolved.
+  // Before a concept starts, the proposal says whether it is a review.
+  const proposedKind = new Map((session.proposed_plan?.items ?? []).map((it) => [it.concept_id, it.kind]))
+  const chosen = session.chosen_plan ?? []
+  const entries = chosen.map((p) => {
+    const b = [...blocks].reverse().find((x) => x.conceptId === p.concept_id)
+    const review = b ? b.review : proposedKind.get(p.concept_id) === 'review'
+    return { p, review, hidden: review && !ended && !(b?.resolved ?? false) }
+  })
+  const reviewTotal = entries.filter((x) => x.review).length
+  let reviewNo = 0
+  let position: string | null = null
+  const plan: PlanEntry[] = entries.map(({ p, review, hidden: h }) => {
+    if (review) reviewNo += 1
+    const place = `Review ${reviewNo} of ${reviewTotal}`
+    if (review && concept && p.concept_id === concept.concept_id) position = place
+    return { conceptId: p.concept_id, label: h ? `${place} · from memory` : p.name, hidden: h }
+  })
+  const review = Boolean(concept?.review)
+
   return {
     concept,
+    title: lastBlock && concept ? lastBlock.title : (concept?.name ?? null),
+    position: review ? (position ?? 'Review') : null,
+    review,
+    plan,
+    priorPasses,
     phase,
     blocks,
-    steps: phase ? buildSteps(phase, mode, visited, conceptSims.length > 0, openCheck) : [],
+    steps: phase ? buildSteps(phase, mode, visited, conceptSims.length > 0, openCheck, review) : [],
     checks,
     openCheck,
     sims,
@@ -241,7 +325,29 @@ export function deriveLesson(main: StudyEvent[], session: Session): Lesson {
   }
 }
 
-function buildSteps(phase: string, mode: Mode, visited: Set<string>, hasSim: boolean, open: OpenCheck | null): Step[] {
+/** A review is a question from memory, then a repair only if it was missed (plus whatever the repair led to). */
+function reviewSteps(phase: string, mode: Mode, visited: Set<string>, hasSim: boolean, open: OpenCheck | null): Step[] {
+  const order = ['CHECK', 'DIAGNOSE', 'EXPLAIN', 'EXAMPLES', 'FORMAL', 'MAKE_SOMETHING'].filter(
+    (p) => p === 'CHECK' || p === phase || visited.has(p),
+  )
+  return order.map((p) => ({
+    phase: p,
+    label: p === 'CHECK' ? 'Recall' : phaseLabel(p, mode),
+    sub: stepSub(p, mode, hasSim, open, true),
+    // The repair can loop back to the question, so position in the list says nothing about what is done.
+    state: p === phase ? 'current' : phase === 'DONE' || visited.has(p) ? 'done' : 'todo',
+  }))
+}
+
+function buildSteps(
+  phase: string,
+  mode: Mode,
+  visited: Set<string>,
+  hasSim: boolean,
+  open: OpenCheck | null,
+  review = false,
+): Step[] {
+  if (review) return reviewSteps(phase, mode, visited, hasSim, open)
   const order =
     mode === 'want_to'
       ? ['PROBE', 'EXPLAIN', 'EXAMPLES', 'CHECK', 'FORMAL', 'MAKE_SOMETHING']

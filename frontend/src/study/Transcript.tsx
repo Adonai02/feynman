@@ -1,6 +1,6 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
-import { MASTERY_LABEL, relativeDue } from '../api'
+import { masteryText, relativeDue } from '../api'
 import { Markdown } from '../components/Markdown'
 import { collapse, rise, stagger } from '../motion'
 import type { StudyEvent } from '../types'
@@ -10,7 +10,7 @@ import type { CheckInfo, ConceptBlock, Lesson, Segment } from './lesson'
 
 interface Handlers {
   onCite: (shortName: string, pageNo: number) => void
-  onOverride: (checkId: number, passed: boolean) => void
+  onOverride: (checkId: number, passed: boolean, reason: string) => Promise<void> | void
   onOpenSim: (simId: number) => void
   overrides: Record<number, string>
 }
@@ -39,29 +39,32 @@ export function Transcript({ lesson, ...h }: { lesson: Lesson } & Handlers) {
   return (
     <div className="transcript" aria-live="polite">
       {lesson.blocks.map((b) => (
-        <BlockView key={b.key} block={b} checks={lesson.checks} delayFor={delayFor} {...h} />
+        <BlockView key={b.key} block={b} checks={lesson.checks} priorPasses={lesson.priorPasses} delayFor={delayFor} {...h} />
       ))}
     </div>
   )
 }
 
-function BlockView({
-  block,
-  checks,
-  delayFor,
-  ...h
-}: { block: ConceptBlock; checks: Record<number, CheckInfo>; delayFor: (i: number) => number | null } & Handlers) {
+interface Shared {
+  checks: Record<number, CheckInfo>
+  priorPasses: Record<number, number | null>
+  delayFor: (i: number) => number | null
+}
+
+function BlockView({ block, checks, priorPasses, delayFor, ...h }: { block: ConceptBlock } & Shared & Handlers) {
+  const passes = block.result?.spaced_passes
+  const needed = block.result?.passes_needed
   return (
     <div className="concept-block">
-      {!block.current && block.name && <h2 className="concept-title">{block.name}</h2>}
+      {!block.current && block.title && <h2 className="concept-title">{block.title}</h2>}
       {block.style && STYLE_NOTE[block.style] && <p className="note">{STYLE_NOTE[block.style]}</p>}
       {block.segments.map((s) => (
-        <SegmentView key={s.key} seg={s} checks={checks} delayFor={delayFor} {...h} />
+        <SegmentView key={s.key} seg={s} review={block.review} checks={checks} priorPasses={priorPasses} delayFor={delayFor} {...h} />
       ))}
       <AnimatePresence initial={false}>
         {block.done && (
           <motion.span className="event-chip concept-done" variants={rise} initial="hidden" animate="shown" custom={0.2}>
-            Finished · {MASTERY_LABEL[block.done.mastery]}
+            Finished · {masteryText(block.done.mastery, passes, needed)}
             {block.done.due_at && ` · next review ${relativeDue(block.done.due_at)}`}
           </motion.span>
         )}
@@ -70,12 +73,7 @@ function BlockView({
   )
 }
 
-function SegmentView({
-  seg,
-  checks,
-  delayFor,
-  ...h
-}: { seg: Segment; checks: Record<number, CheckInfo>; delayFor: (i: number) => number | null } & Handlers) {
+function SegmentView({ seg, review, checks, priorPasses, delayFor, ...h }: { seg: Segment; review: boolean } & Shared & Handlers) {
   const [expanded, setExpanded] = useState(false)
   const showBody = seg.current || expanded
   return (
@@ -106,7 +104,7 @@ function SegmentView({
                     initial={delay === null ? false : 'hidden'}
                     animate="shown"
                   >
-                    <EventView e={e} i={i} info={checks[i]} {...h} />
+                    <EventView e={e} review={review} info={checks[i]} prior={priorPasses[i] ?? null} {...h} />
                   </motion.div>
                 )
               })}
@@ -118,7 +116,16 @@ function SegmentView({
   )
 }
 
-function EventView({ e, info, onCite, onOverride, onOpenSim, overrides }: { e: StudyEvent; i: number; info?: CheckInfo } & Handlers) {
+function EventView({
+  e,
+  review,
+  info,
+  prior,
+  onCite,
+  onOverride,
+  onOpenSim,
+  overrides,
+}: { e: StudyEvent; review: boolean; info?: CheckInfo; prior: number | null } & Handlers) {
   switch (e.type) {
     case 'message':
       return e.role === 'learner' ? (
@@ -131,9 +138,9 @@ function EventView({ e, info, onCite, onOverride, onOpenSim, overrides }: { e: S
         </div>
       )
     case 'check_started':
-      return <CheckCard e={e} info={info} />
+      return <CheckCard e={e} info={info} review={review} />
     case 'check_result':
-      return <ResultCard e={e} overrideNote={overrides[e.check_id]} onOverride={onOverride} />
+      return <ResultCard e={e} prior={prior} overrideNote={overrides[e.check_id]} onOverride={onOverride} />
     case 'simulation':
       return (
         <button className="event-chip" onClick={() => onOpenSim(e.sim_id)}>

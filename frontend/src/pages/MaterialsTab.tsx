@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import { api } from '../api'
+import { ConfirmButton } from '../components/ConfirmButton'
 import type { Course, DocumentRow } from '../types'
 
 export function MaterialsTab({ course, onChange }: { course: Course; onChange: () => void }) {
@@ -46,6 +47,17 @@ export function MaterialsTab({ course, onChange }: { course: Course; onChange: (
     setDocs(await api<DocumentRow[]>(`/courses/${course.id}/documents`))
   }
 
+  async function remove(id: number) {
+    setError(null)
+    try {
+      await api(`/documents/${id}`, { method: 'DELETE' })
+      setDocs(await api<DocumentRow[]>(`/courses/${course.id}/documents`))
+      onChange()
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
   function onDrop(e: DragEvent) {
     e.preventDefault()
     setDragOver(false)
@@ -88,6 +100,9 @@ export function MaterialsTab({ course, onChange }: { course: Course; onChange: (
               <th>Deck</th>
               <th>Pages</th>
               <th>Status</th>
+              <th>
+                <span className="sr-only">Remove</span>
+              </th>
             </tr>
           </thead>
           <tbody>
@@ -109,6 +124,16 @@ export function MaterialsTab({ course, onChange }: { course: Course; onChange: (
                         Retry
                       </button>
                     </span>
+                  )}
+                </td>
+                <td className="row-actions">
+                  {d.status === 'pending' || d.status === 'processing' ? null : (
+                    <ConfirmButton
+                      label="Remove"
+                      confirmLabel="Remove this deck"
+                      note="The slides are removed. Concepts and progress are kept."
+                      onConfirm={() => remove(d.id)}
+                    />
                   )}
                 </td>
               </tr>

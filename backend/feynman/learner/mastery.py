@@ -154,4 +154,5 @@ def _transition(conn: sqlite3.Connection, check: dict, prior: dict, now: datetim
         " last_review_at = :last_review_at WHERE concept_id = :concept_id",
         {**state, "concept_id": check["concept_id"]},
     )
-    return state
+    # Not stored: whether this result moved the count (a pass on the same day as the last one does not).
+    return {**state, "counted": counted}

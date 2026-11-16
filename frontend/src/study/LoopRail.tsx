@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
+import { daysUntil } from '../api'
 import { fadeThrough, rise } from '../motion'
 import type { Session } from '../types'
 import { Bubble, Back, Lock, Plus, Retry } from './icons'
@@ -28,11 +29,6 @@ function useMinutesSince(iso: string | null) {
   return iso ? Math.max(0, Math.round((now - new Date(iso).getTime()) / 60_000)) : 0
 }
 
-function daysUntil(date: string | null): number | null {
-  if (!date) return null
-  return Math.max(0, Math.ceil((new Date(`${date}T12:00:00`).getTime() - Date.now()) / 86_400_000))
-}
-
 /** Left column: the session plan, the loop for the current concept, side chat history. */
 export function LoopRail({ session, courseName, lesson, threads, activeThread, sideOpen, open, onClose, onOpenThread, onEnd }: Props) {
   const minutes = useMinutesSince(session.started_at)
@@ -55,7 +51,7 @@ export function LoopRail({ session, courseName, lesson, threads, activeThread, s
           <div className="rail-caption">
             <span className="grow">Today</span>
             {/* An old session reopened later: the clock means nothing, show the plan instead. */}
-            <span>{minutes <= 240 ? `${minutes}${budget ? ` of ${budget}` : ''} min` : budget ? `${budget} min planned` : ''}</span>
+            <span>{minutes <= Math.max(60, (budget ?? 60) * 2) ? `${minutes}${budget ? ` of ${budget}` : ''} min` : budget ? `${budget} min planned` : ''}</span>
           </div>
           <div className="plan-bars" aria-hidden="true">
             {plan.map((p, i) => {
@@ -68,9 +64,9 @@ export function LoopRail({ session, courseName, lesson, threads, activeThread, s
             })}
           </div>
           <ol className="rail-concepts">
-            {plan.map((p, i) => (
-              <li key={p.concept_id} className={i === session.current_index && !lesson.ended ? 'current' : ''}>
-                {p.name}
+            {lesson.plan.map((p, i) => (
+              <li key={p.conceptId} className={i === session.current_index && !lesson.ended ? 'current' : ''}>
+                {p.label}
               </li>
             ))}
           </ol>
@@ -101,7 +97,11 @@ export function LoopRail({ session, courseName, lesson, threads, activeThread, s
           </ol>
           <p className="steps-note">
             <Retry />
-            {repairing ? 'After the repair, back to examples and a fresh check.' : 'Two failed checks loop back to examples.'}
+            {lesson.review
+              ? 'You are only re-taught what you miss.'
+              : repairing
+                ? 'After the repair, back to examples and a fresh check.'
+                : 'Two failed checks loop back to examples.'}
           </p>
         </section>
       )}

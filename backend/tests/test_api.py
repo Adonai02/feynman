@@ -365,6 +365,11 @@ def test_today_lists_what_is_due_and_what_is_new(client, conn):
     assert row["resume"]["session_id"] == session and row["resume"]["concept"] == "BFS"
     assert row["last_check_at"]
 
+    # A session left for days no longer takes the place of what is due.
+    conn.execute("UPDATE sessions SET started_at = '2020-01-01T00:00:00+00:00' WHERE id = ?", (session,))
+    conn.commit()
+    assert client.get("/api/today").json()[0]["resume"] is None
+
     listed = client.get(f"/api/courses/{course}/sessions").json()
     assert (listed[0]["checks"], listed[0]["checks_passed"]) == (1, 1)
 

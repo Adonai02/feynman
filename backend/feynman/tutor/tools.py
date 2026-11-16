@@ -280,6 +280,7 @@ def t_submit_answer(deps: Deps, state: dict, args: dict) -> ToolResult:
                 "mastery": result["mastery"],
                 "spaced_passes": result["spaced_passes"],
                 "passes_needed": MASTERY_PASSES,
+                "counted": result["counted"],  # False: passed, but too soon after the last pass to add one
                 "due_at": result["due_at"],
                 "failure_type": result["failure_type"],
                 "confidence": result["confidence"],

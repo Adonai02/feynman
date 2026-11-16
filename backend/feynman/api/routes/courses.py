@@ -1,6 +1,6 @@
 import json
 import shutil
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile
@@ -131,6 +131,9 @@ def _drop_page_index(conn, doc_ids: list[int]) -> None:
         )
 
 
+RESUME_WINDOW = timedelta(days=2)
+
+
 @router.get("/today")
 def today():
     """What there is to do right now, across courses: sessions to resume, reviews due, new concepts ready."""
@@ -162,13 +165,17 @@ def today():
             )
             open_session = conn.execute(
                 "SELECT s.id, s.chosen_plan_json, s.current_index,"
-                " (SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id) AS last_event_at"
+                " COALESCE((SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id), s.started_at)"
+                "   AS last_event_at"
                 " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL AND s.ended_at IS NULL"
                 " ORDER BY s.id DESC LIMIT 1",
                 (c["id"],),
             ).fetchone()
             resume = None
-            if open_session:
+            # A session left for days is not "in progress" any more: what is due matters more than where
+            # an old lesson stopped. It can still be reopened from the course page.
+            fresh = open_session and now - datetime.fromisoformat(open_session["last_event_at"]) <= RESUME_WINDOW
+            if fresh:
                 plan = json.loads(open_session["chosen_plan_json"] or "[]")
                 index = min(open_session["current_index"], len(plan) - 1) if plan else 0
                 resume = {

@@ -1,10 +1,18 @@
 import { useCallback, useEffect, useState } from 'react'
-import { api, MASTERY_LABEL, relativeDue } from '../api'
-import type { Course, ProgressRow, Tangent } from '../types'
+import { Link } from 'react-router-dom'
+import { api, formatDate, MASTERY_LABEL, PASSES_NEEDED, relativeDue } from '../api'
+import { ReasonField } from '../components/ReasonField'
+import type { Course, ProgressRow, SessionSummary, Tangent } from '../types'
 
 interface Progress {
   concepts: ProgressRow[]
   router: { failure_type: string; response: string; n: number; resolved: number }[]
+  passes_needed?: number
+}
+
+function cost(usd: number | null | undefined): string {
+  if (usd === null || usd === undefined) return '—'
+  return `$${usd.toFixed(usd < 0.1 ? 3 : 2)}`
 }
 
 export const FAILURE_LABEL: Record<string, string> = {
@@ -18,19 +26,22 @@ export const FAILURE_LABEL: Record<string, string> = {
 export function ProgressTab({ course }: { course: Course }) {
   const [progress, setProgress] = useState<Progress | null>(null)
   const [tangents, setTangents] = useState<Tangent[]>([])
+  const [sessions, setSessions] = useState<SessionSummary[]>([])
   const [error, setError] = useState<string | null>(null)
+  // The check whose grade is being overridden: its reason field is open in the row.
+  const [overriding, setOverriding] = useState<number | null>(null)
 
   const load = useCallback(() => {
+    api<SessionSummary[]>(`/courses/${course.id}/sessions`).then(setSessions, () => {})
     api<Progress>(`/courses/${course.id}/progress`).then(setProgress, (e) => setError(e.message))
     api<Tangent[]>(`/courses/${course.id}/tangents`).then(setTangents, () => {})
   }, [course.id])
   useEffect(load, [load])
 
-  async function override(checkId: number, passed: boolean) {
-    const reason = window.prompt(passed ? 'Why should this count as a pass?' : 'Why should this count as a fail?')
-    if (!reason) return
+  async function override(checkId: number, passed: boolean, reason: string) {
     try {
       await api(`/checks/${checkId}/override`, { method: 'POST', json: { passed, reason } })
+      setOverriding(null)
       load()
     } catch (e) {
       setError((e as Error).message)
@@ -43,6 +54,9 @@ export function ProgressTab({ course }: { course: Course }) {
   }
 
   if (!progress) return error ? <p className="error-text">{error}</p> : <p className="muted">Loading…</p>
+
+  const needed = progress.passes_needed ?? PASSES_NEEDED
+  const newestFirst = [...sessions].sort((a, b) => b.id - a.id)
 
   return (
     <div className="stack-lg">
@@ -67,16 +81,31 @@ export function ProgressTab({ course }: { course: Course }) {
                   <td>{c.name}</td>
                   <td>
                     <span className={`pill m-${c.mastery}`}>{MASTERY_LABEL[c.mastery]}</span>
+                    {c.mastery !== 'unseen' && c.mastery !== 'mastered' && typeof c.spaced_passes === 'number' && (
+                      <div className="muted small nowrap">
+                        {Math.min(c.spaced_passes, needed)} of {needed} passes
+                      </div>
+                    )}
                   </td>
                   <td className="small">{c.mastery === 'unseen' ? '—' : relativeDue(c.due_at)}</td>
                   <td className="small">
                     {lc ? (
                       <>
                         {passed ? 'Passed' : 'Failed'} ({Math.round(lc.score * 100)}%)
-                        {lc.learner_override !== null && <span className="muted"> · overridden</span>}{' '}
-                        <button className="btn link small" onClick={() => override(lc.id, !passed)}>
-                          Mark as {passed ? 'failed' : 'passed'}
-                        </button>
+                        {lc.learner_override !== null && <span className="muted"> · overridden</span>}
+                        {lc.learner_override === null && Boolean(lc.uncertain) && <span className="muted"> · close call</span>}{' '}
+                        {overriding === lc.id ? (
+                          <ReasonField
+                            prompt={passed ? 'Why should this count as a fail?' : 'Why should this count as a pass?'}
+                            submitLabel={`Mark as ${passed ? 'failed' : 'passed'}`}
+                            onSubmit={(reason) => override(lc.id, !passed, reason)}
+                            onCancel={() => setOverriding(null)}
+                          />
+                        ) : (
+                          <button className="btn link small" onClick={() => setOverriding(lc.id)}>
+                            Mark as {passed ? 'failed' : 'passed'}
+                          </button>
+                        )}
                       </>
                     ) : (
                       '—'
@@ -96,9 +125,45 @@ export function ProgressTab({ course }: { course: Course }) {
         </table>
       </div>
       <p className="muted small">
-        A concept counts as <em>mastered</em> only after a passed re-test in a later session, on a later day. Saying you
-        understand never counts.
+        A concept counts as mastered after three passed checks in different sessions on different days. A failed check
+        takes one pass away. Saying you understand never counts.
       </p>
+
+      {newestFirst.length > 0 && (
+        <section className="stack">
+          <h3>Sessions</h3>
+          <div className="table-wrap">
+            <table className="table compact">
+              <thead>
+                <tr>
+                  <th>Date</th>
+                  <th>Concepts</th>
+                  <th>Checks</th>
+                  <th>Cost</th>
+                  <th>
+                    <span className="sr-only">Open</span>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {newestFirst.map((s) => (
+                  <tr key={s.id}>
+                    <td className="small nowrap">
+                      {formatDate(s.started_at ?? s.created_at)} {!s.ended_at && <span className="pill busy">open</span>}
+                    </td>
+                    <td className="small">{s.concepts.join(', ') || '—'}</td>
+                    <td className="small nowrap">{s.checks ? `${s.checks_passed ?? 0} of ${s.checks} passed` : '—'}</td>
+                    <td className="small nowrap">{cost(s.cost_usd)}</td>
+                    <td className="small nowrap">
+                      <Link to={`/sessions/${s.id}`}>{s.ended_at ? 'Reopen' : 'Resume'}</Link>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
 
       {tangents.length > 0 && (
         <section className="card">

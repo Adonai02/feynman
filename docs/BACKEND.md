@@ -289,7 +289,7 @@ All under `/api`. Streaming endpoints return `text/event-stream` (`data: {json}`
 |---|---|---|
 | GET | `/health` | Key set (`gemini_key_set`), where it comes from (`gemini_key_source`: `env`, `app` or null), model ids |
 | PUT | `/settings/gemini-key` | `{key}` → checks it with Google (a free metadata call) and saves it to `data/gemini_api_key` (owner-readable). 409 when a key is set in the environment, which always wins |
-| GET | `/today` | Per course: `due`, `due_names`, `new_ready`, `next_new`, `next_due_at`, `concepts`, `resume {session_id, concept, last_event_at}`, `last_check_at` |
+| GET | `/today` | Per course: `due`, `due_names`, `new_ready`, `next_new`, `next_due_at`, `concepts`, `resume {session_id, concept, last_event_at}` (only for a session active in the last two days), `last_check_at` |
 | GET / POST | `/courses` | List (with mastery counts) / create `{name, exam_date?, default_mode?}` |
 | GET / PATCH / DELETE | `/courses/{id}` | Course + documents / update name, exam date, default mode / delete it with its syllabus, progress, sessions, PDFs and rendered pages (LLM usage rows stay) |
 | POST | `/courses/{id}/documents` | Multipart `files` (PDF only) → background ingestion |
@@ -316,7 +316,7 @@ All under `/api`. Streaming endpoints return `text/event-stream` (`data: {json}`
 | GET | `/usage` | LLM calls, tokens and cost by purpose and model (`repo.usage_summary`) |
 | GET | `/sessions/{id}/usage` | The same for one study session |
 
-**Event types** (main channel unless noted): `concept_started {concept_id, name, index, total, style, phase, review}`, `message {role: tutor|learner|assistant, text}`, `phase {phase, reason}`, `check_started {kind, question, concept}`, `check_result {check_id, concept, kind, passed, final, score, attempt_no, mastery, spaced_passes, passes_needed, due_at, failure_type, confidence, uncertain, key_ideas}` (`key_ideas` is `[{idea, shown}]` once the check is resolved and null before, so a first failed attempt does not reveal the answer), `sources {sources}`, `tangent {text}`, `simulation {sim_id, concept, title, prediction_prompt}`, `sim_report {count}`, `concept_done {concept_id, mastery, due_at}`, `session_done`, `error {message, retryable?}`; stream-only: `awaiting_learner`, `end`. The side chat uses `message`, `sources`, `tangent`, `error`, each with `thread`.
+**Event types** (main channel unless noted): `concept_started {concept_id, name, index, total, style, phase, review}`, `message {role: tutor|learner|assistant, text}`, `phase {phase, reason}`, `check_started {kind, question, concept}`, `check_result {check_id, concept, kind, passed, final, score, attempt_no, mastery, spaced_passes, passes_needed, counted, due_at, failure_type, confidence, uncertain, key_ideas}` (`key_ideas` is `[{idea, shown}]` once the check is resolved and null before, so a first failed attempt does not reveal the answer), `sources {sources}`, `tangent {text}`, `simulation {sim_id, concept, title, prediction_prompt}`, `sim_report {count}`, `concept_done {concept_id, mastery, due_at}`, `session_done`, `error {message, retryable?}`; stream-only: `awaiting_learner`, `end`. The side chat uses `message`, `sources`, `tangent`, `error`, each with `thread`.
 
 When `frontend/dist` exists, `main.py` also serves the built SPA (unknown `/api/*` paths still 404).
 
