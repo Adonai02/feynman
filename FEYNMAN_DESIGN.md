@@ -2,7 +2,7 @@
 
 A briefing document for a coding agent. It summarizes the objective of the application, the learning research behind its design, and the proposed agentic loop. Read it top to bottom before discussing architecture or writing code.
 
-**Status of this document:** v1 is implemented (2026-10-05). This document stays the source of truth for *why*; each section is marked as either **Decided** (stated by the project owner) or **Proposed** (suggested during design discussion, open to change).
+**Status of this document:** v1 is implemented (2026-10-05). A research review on 2026-11-16 changed parts of the loop, the grading and the product; those changes and their evidence are in **§13**, and the sections they touch point there. This document stays the source of truth for *why*; each section is marked as either **Decided** (stated by the project owner), **Proposed** (suggested during design discussion, open to change), or **Evidence-based** (changed in the 2026-11-16 review, with the source).
 
 **Related documents**
 - [`docs/BACKEND.md`](docs/BACKEND.md): how the backend is built: modules, data model, tutor graph and tools, phase rules, API and events, testing.
@@ -70,30 +70,30 @@ The owner wants Feynman to treat two situations differently, because the learner
 
 ## 4. Research summary
 
-Findings gathered to test the lesson structure and the two modes. Sources are listed in section 12.
+Findings gathered to test the lesson structure and the two modes. Sources are listed in section 12. On 2026-11-16 every row was checked against its primary source; rows whose wording changed are marked *(reworded)*, and the evidence gathered since is in §13.
 
 ### 4.1 Have to study
 
 | Finding | Implication for Feynman |
 |---|---|
 | Heavy short-form video use is associated with poorer attention and inhibitory control (meta-analysis of 71 studies). The evidence is mostly cross-sectional, so it does not establish cause. | Don't assume the learner can sustain long passive sessions. |
-| Disconnected short clips produced worse recall than one continuous video, even when learners tried deliberately, and more was forgotten overnight. The study used unrelated travel clips, so it does not condemn all short lessons. | Keep one concept thread at a time. Segments must be cumulative, not a playlist. |
-| Structured short segments of the same lesson (four 1-minute videos vs one 8-minute video) gave higher engagement and no significant retention difference. | Short is fine when the segments belong to one lesson. |
-| Video vs text is close to a tie. A meta-analysis found a small advantage for video; individual trials found equivalence or an advantage for text. | The medium is not the main lever. |
-| Median engagement with course videos was about six minutes regardless of video length. | Keep explanation segments under about six minutes. |
-| Fluent, polished explanations raise learners' confidence without raising test scores (illusion of learning). | Never count "that makes sense" as evidence of learning. |
+| Disconnected short clips produced worse immediate recall than one continuous video, whether or not learners were told to remember (n = 180 and n = 185, college students). More was forgotten by the next day only when they were told to remember. The clips were unrelated travel clips, so this does not condemn all short lessons. *(reworded)* | Keep one concept thread at a time. Segments must be cumulative, not a playlist. |
+| In one small quasi-experiment (n = 68, conference abstract only), four 1-minute videos drew higher engagement ratings than one 8-minute video of the same content, with no significant retention difference. The conditions differ in total length, and a null result at this size is weak evidence. *(reworded)* | Short segments of one lesson are probably fine; this is not strong support. |
+| A meta-analysis of 105 randomized trials found a small gain when video replaced other teaching (g = 0.28) and a large one when it was added to it (g = 0.80). It compares video with all teaching, not with text alone. Two single trials found text equal to video on immediate comprehension, or better. *(reworded)* | The medium is not the main lever for a text-first tutor; adding a second medium helps more than swapping one. |
+| Median watch time of MOOC videos was at most six minutes regardless of video length (6.9 million sessions). This measures watching, not learning. *(reworded)* | Keep explanation segments short. "Under about six minutes" is a design inference, not a learning finding; §13.2 bounds a phase by learner replies instead. |
+| A fluent lecturer raises learners' confidence in what they learned without raising their test scores (illusion of learning). The studies are about delivery of recorded lectures. | Never count "that makes sense" as evidence of learning. |
 | Practice testing and distributed (spaced) practice are rated high utility. Rereading, highlighting, and summarization are rated low. | Self-testing and spaced review are mandatory steps. |
-| Motivation driven by interest is associated with better persistence and achievement. | When the learner has to study, the format must carry attention: short chunks, built-in questions. |
+| Self-determined motivation (acting from interest, curiosity and values) is associated with higher persistence and achievement. Correlational. *(reworded; source corrected)* | When the learner has to study, the format must carry attention: short chunks, built-in questions. |
 
 ### 4.2 Want to study
 
 | Finding | Implication for Feynman |
 |---|---|
-| Curiosity improves memory for the target information and for unrelated material encountered while curious, immediately and a day later. | Attention is not the bottleneck; longer and deeper formats are acceptable. (Inference, not directly tested.) |
+| Curiosity improves memory for the answer the learner was curious about, immediately and a day later. The benefit for unrelated material was shown for faces; for incidental school-type facts a 2024 study found the opposite (worse memory after high-curiosity questions). *(reworded)* | Attention is not the bottleneck for the thing the learner is curious about. Do not rely on curiosity to carry unrelated material: one more reason tangents go to side chats. |
 | Interest develops in four phases: triggered situational, maintained situational, emerging individual, well-developed individual. | Short content can trigger interest; later phases need sustained material. (Inference.) |
-| Interesting but irrelevant details lower learning outcomes (small but significant effect). Prior knowledge protects against it. | Tangents are the main risk in this mode. Route them to side chats or log them. |
-| Attempting a problem before instruction improves learning of new concepts. It needs some prior knowledge, and gives no advantage for procedural skills. | Start with a question the learner attempts first. |
-| The largest gains come from what learners generate: summarizing, self-explaining, teaching. | End by having the learner produce something. |
+| Interesting but irrelevant details lower learning outcomes (small effect; 58 studies in the 2020 meta-analysis). The earlier claim that prior knowledge protects against it is not in the cited sources and was removed. *(reworded)* | Tangents are the main risk in this mode. Route them to side chats or log them. |
+| Attempting a problem before instruction gives a moderate advantage for conceptual understanding and transfer (g = 0.36, 53 studies), none for procedural skills, and a reversed effect in young pupils. The benefit is for the content the attempt was about (g = 0.54), not for the rest of the lesson (g = 0.04). *(reworded)* | Start with a question the learner attempts first, aimed at the idea the explanation resolves. |
+| Generative activities (self-explaining, self-testing, teaching, summarizing and others) each have evidence of improving learning, with boundary conditions; the review does not rank them above other methods. Self-explanation: g = 0.55 (64 studies). Teaching helps only when the learner expected to teach (g = 0.48 vs −0.02). *(reworded)* | End by having the learner produce something, and tell them at the start that they will. |
 
 ### 4.3 Support for the lesson structure
 
@@ -163,12 +163,15 @@ This is where the agent picks a tool on its own. The mapping is a design guess, 
 ### 5.3 Invariants
 
 1. **Only checks update mastery.** A learner saying they understand never counts.
-2. **Mastery requires a delayed pass.** A concept is marked mastered only after a passed re-test in a later session.
+2. **Mastery requires spaced passes.** A concept is marked mastered only after three passed checks, each in a different session and on a later day than the one before (§13.3; originally two).
 3. **Entry point depends on prior knowledge.** Weak prerequisites: skip the probe, start with a worked example. Strong prerequisites: skip the easy explanation, go to problems.
 4. **One concept thread at a time.** Video segments are cumulative.
 5. **Explanation segments stay under about six minutes.**
 6. **Tangents go to side chats.**
 7. **Side chats pause while a graded check is open.** A side answer could hand over the check's answer, which would break invariant 1. Enforced by the API (409) and shown in the UI.
+8. **A review is a retrieval, not a lesson.** A concept studied before opens with a graded question from memory and is re-taught only if that fails (§13.1).
+9. **Every check asks a new question, with a reference answer written beforehand.** The judge grades against the rubric and that answer; the tutor never solves live (§13.4).
+10. **Every grade comes with an explanation,** for right answers as well as wrong ones, and feedback is about the work, not the person (§13.5, §13.7).
 
 ### 5.4 Mode parameters
 
@@ -211,6 +214,17 @@ flowchart LR
   M --> U([Update mastery<br/>loose review])
   C -- fail twice --> R[Repair<br/>worked example + router] --> EX
 ```
+
+**Review** (any mode; a concept studied before, §13.1)
+
+```mermaid
+flowchart LR
+  S([Concept due]) --> C[Question from memory<br/>concept not named<br/>2 attempts + confidence]
+  C -- pass --> U([Count a spaced pass<br/>explain why it is right<br/>next review])
+  C -- fail twice --> R[Repair<br/>worked example + router] --> C2[New question] --> U
+```
+
+Each teaching step also has a budget of learner replies (§13.2); past it the tutor is told to wrap up and move on, so a new concept reaches its check.
 
 In both modes, saying "I understand" never moves the loop forward; only a graded check does. Tangents go to the side chat in have-to mode; in want-to mode the tutor may answer briefly, and both log them as candidate concepts.
 
@@ -268,10 +282,10 @@ Stores ── learner model (SQLite) · session checkpoints · PDF chunk index �
 | Interface | Web UI. Whiteboard is **out** of v1 |
 | Course materials | **PDF only** in v1 |
 | Grounding | Course materials when present, plus web search. Chat must also work with no materials at all ("explain quantum mechanics to me") |
-| Grading | LLM-as-judge against a per-concept rubric (key ideas + common misconceptions). Learner can override a grade; overrides are logged to measure judge quality |
+| Grading | LLM-as-judge against a per-concept rubric (key ideas + common misconceptions) and a reference answer; it decides each key idea separately and code computes the score (§13.4). Learner can override a grade; overrides are logged to measure judge quality |
 | Hint ladder | **2 attempts.** After the second failed attempt, the agent shows a worked example, asks the learner to explain each step, and shortens the review interval |
 | Session start | Agent proposes a plan (e.g. "3 reviews + 1 new concept, ~40 min"); learner picks any subset or overrides |
-| Spacing | FSRS, with intervals capped by the exam date in have-to mode |
+| Spacing | FSRS (desired retention 0.90), with intervals capped before the exam in have-to mode: the latest review sits 15% of the remaining days before the exam (§13.6) |
 | v1 tools | Cited course retrieval, web search, quiz, explain-it-back, learner model, spaced review |
 | Deferred | Whiteboard, video search, non-PDF formats. Simulations are post-v1 (§9, implemented 2026-10-20) |
 | Derivations | Owner works on paper. v1: learner types the key step or result. Photo upload (vision) is a v1.1 candidate |
@@ -312,7 +326,7 @@ Every resolution is still written to the router log so the mapping can be evalua
 | `sessions` | mode, proposed_plan, chosen_plan, started_at, ended_at |
 | `tangents` | text, source_session, status (logged / promoted to concept / dismissed) |
 
-`mastered` is only reachable from `passed_once` via a passed check in a later session (invariant 5.3.2).
+`mastered` is only reachable through spaced passes (invariant 5.3.2). Since 2026-11-16: `concept_state.spaced_passes`, and `checks.confidence`, `checks.reference_answer`, `checks.uncertain` ([`docs/DATABASE.md`](docs/DATABASE.md)).
 
 ### 8.4 PDF ingestion (Proposed)
 
@@ -388,11 +402,16 @@ Resolved during implementation (2026-10-05):
 - **Concept extraction:** one structured-output call per deck over page text + figure descriptions, then a merge call per course; the learner edits the list.
 - **Simulations (2026-10-20):** generated on demand, stored per concept and reused, so a library grows over time (§9).
 
+Changed by the 2026-11-16 review (§13): reviews recall first; phases have reply budgets; mastery takes three spaced passes; the judge decides per key idea against a reference answer; confidence is collected with graded answers; the exam cap is spacing-aware; practice exams.
+
 Still open:
+0. **Does the loop now reach the check?** In the first six weeks no started lesson did (§13.0). The measures are in §13.10; look at them after the next two weeks of real use before changing anything else.
 1. **Failure classification quality.** v1 uses the judge's `failure_type`. Check it against the owner's own reading of failed answers.
 2. **Evaluating the router and the product.** Router stats are logged and shown on the Progress tab (next-check pass rate per repair strategy). Also track delayed re-test pass rate, and whether the owner still uses Feynman after week 3.
 3. **Course vs. standard terminology.** v1 rule (in the tutor prompt): teach in the course's terms and flag the standard usage once. Verify with the `course_terminology` eval scenario.
-4. **Photo upload of paper derivations (v1.1).**
+4. **Photo upload of paper derivations (v1.1).** When built: transcribe, the learner confirms the transcription, then the text is graded (§13.9).
+5. **Reply budgets (§13.2) and the one-pass penalty for a failed check (§13.3) are design choices.** Tune them from real sessions.
+6. **`JUDGE_SAMPLES`.** Try 3 on the judge eval set and compare agreement and cost before making it the default.
 
 ---
 
@@ -409,34 +428,193 @@ Still open:
 
 ## 12. Sources
 
+Primary sources for section 4, replaced on 2026-11-16 (the earlier list linked to news coverage, press pages and Wikipedia; three of those links were dead). Sources for the 2026-11-16 changes are in §13.11.
+
 **Short-form video and attention**
-- [Feeds, feelings, and focus (Psychological Bulletin, 2025)](https://ifp.nyu.edu/2025/journal-article-abstracts/bul0000498/)
-- [The illusion of learning from short videos (PsyPost, 2026)](https://www.psypost.org/the-illusion-of-learning-from-short-videos/)
-- [Limits of the short-video memory study (ScienceBlog)](https://scienceblog.com/t-short-form-videos-may-make-newly-learned-information-harder-to-remember-but-the-experiment-tested-fragmented-travel-clips-rather-than-every-brief-lesson-or-every-persons-scrolling-habit/)
-- [Designing for attention: short-form vs long-form educational videos](https://library.iated.org/view/MCKEOWN2026DES)
+- Nguyen, L., et al. (2025). Feeds, feelings, and focus: A systematic review and meta-analysis examining the cognitive and mental health correlates of short-form video use. *Psychological Bulletin*, 151(9), 1125–1146. https://doi.org/10.1037/bul0000498
+- Wei, M., et al. (2026). Learning via short videos impairs memory accuracy and reduces brain synchrony. *Communications Psychology*, 4. https://doi.org/10.1038/s44271-026-00476-x
+- McKeown, J. (2026). Designing for attention: Comparing short-form and long-form educational videos in digital learning environments. *INTED2026 Proceedings* (abstract). https://doi.org/10.21125/inted.2026.0659
 
 **Video, text, and length**
-- [Should video lectures be the new normal in higher ed? (Behavioral Scientist)](https://behavioralscientist.org/should-video-lectures-be-the-new-normal-in-higher-ed/)
-- [Learning from text, video, or subtitles](https://www.research.unipd.it/handle/11577/3394296)
-- [Learning from text or video? Cognitive load and interest](https://dhs.ff.untz.ba/index.php/home/article/view/17384)
-- [Lecture capture and the six-minute guideline (Guo et al.)](https://educationdesignsinc.com/lecture-capture/)
+- Noetel, M., et al. (2021). Video improves learning in higher education: A systematic review. *Review of Educational Research*, 91(2), 204–236. https://doi.org/10.3102/0034654321990713
+- Tarchi, C., Zaccoletti, S., & Mason, L. (2021). Learning from text, video, or subtitles: A comparative analysis. *Computers & Education*, 160, 104034. https://doi.org/10.1016/j.compedu.2020.104034
+- Bakmaz, E., & Pavlin-Bernardić, N. (2026). Learning from text or video? The role of cognitive load and interest in knowledge acquisition. *Društvene i humanističke studije*, 11(1(29)), 907. https://doi.org/10.51558/2490-3647.2026.11.1.907
+- Guo, P. J., Kim, J., & Rubin, R. (2014). How video production affects student engagement: An empirical study of MOOC videos. *Proc. Learning @ Scale*, 41–50. https://doi.org/10.1145/2556325.2566239
 
 **Study techniques and metacognition**
-- [Improving students' learning with effective learning techniques (Dunlosky et al.)](https://www.citedrive.com/en/discovery/improving-students-learning-with-effective-learning-techniques)
-- [Instructor fluency leads to higher confidence, not better learning](https://collaborate.princeton.edu/en/publications/instructor-fluency-leads-to-higher-confidence-in-learning-but-not/)
-- [Eight ways to promote generative learning](https://www.umpi.edu/ctl/?p=5173)
+- Dunlosky, J., Rawson, K. A., Marsh, E. J., Nathan, M. J., & Willingham, D. T. (2013). Improving students' learning with effective learning techniques. *Psychological Science in the Public Interest*, 14(1), 4–58. https://doi.org/10.1177/1529100612453266
+- Toftness, A. R., et al. (2018). Instructor fluency leads to higher confidence in learning, but not better learning. *Metacognition and Learning*, 13(1), 1–14. https://doi.org/10.1007/s11409-017-9175-0
+- Carpenter, S. K., Wilford, M. M., Kornell, N., & Mullaney, K. M. (2013). Appearances can be deceiving: Instructor fluency increases perceptions of learning without increasing actual learning. *Psychonomic Bulletin & Review*, 20(6), 1350–1356. https://doi.org/10.3758/s13423-013-0442-z
+- Fiorella, L., & Mayer, R. E. (2016). Eight ways to promote generative learning. *Educational Psychology Review*, 28(4), 717–741. https://doi.org/10.1007/s10648-015-9348-9
 
 **Sequencing instruction**
-- [Concreteness fading: a systematic review](https://pc.cogs.indiana.edu/?p=885)
-- [Worked-example effect](https://en.wikipedia.org/wiki/Worked-example_effect)
-- [Expertise reversal effect](https://en.wikipedia.org/wiki/Expertise_reversal_effect)
-- [ETH Zurich researchers pin down top learning strategy (productive failure)](https://expatica.com/ch/sci-tech/sw-eth-zurich-researchers-pin-down-top-learning-strategy-219386)
-- [Study: productive failure a success in education](https://techlearning.com/news/study-productive-failure-a-success-in-education)
+- Fyfe, E. R., McNeil, N. M., Son, J. Y., & Goldstone, R. L. (2014). Concreteness fading in mathematics and science instruction: A systematic review. *Educational Psychology Review*, 26(1), 9–25. https://doi.org/10.1007/s10648-014-9249-3
+- Sweller, J., & Cooper, G. A. (1985). The use of worked examples as a substitute for problem solving in learning algebra. *Cognition and Instruction*, 2(1), 59–89. https://doi.org/10.1207/s1532690xci0201_3
+- Kalyuga, S., Ayres, P., Chandler, P., & Sweller, J. (2003). The expertise reversal effect. *Educational Psychologist*, 38(1), 23–31. https://doi.org/10.1207/S15326985EP3801_4
+- Sinha, T., & Kapur, M. (2021). When problem solving followed by instruction works: Evidence for productive failure. *Review of Educational Research*, 91(5), 761–798. https://doi.org/10.3102/00346543211019105
 
 **Motivation, curiosity, and interest**
-- [Pathways to student motivation meta-analysis](https://research-repository.uwa.edu.au/en/publications/pathways-to-student-motivation-a-meta-analysis-of-antecedents-of-/)
-- [States of curiosity modulate hippocampus-dependent learning (Gruber et al., 2014)](https://orca.cardiff.ac.uk/id/eprint/96033)
-- [Interest development and learning (Renninger & Hidi)](https://works.swarthmore.edu/fac-education/150)
-- [The four-phase model of interest development](https://works.swarthmore.edu/fac-education/12)
-- [Seductive details inhibit learning (WSU)](https://news.wsu.edu/press-release/2020/03/19/seductive-details-inhibit-learning)
-- [Seductive details, cognitive load, and academic achievement (2026 meta-analysis)](https://convention2.allacademic.com/one/aera/aera26/online_program_direct_link/view_paper/2273554/)
+- Howard, J. L., Bureau, J., Guay, F., Chong, J. X. Y., & Ryan, R. M. (2021). Student motivation and associated outcomes: A meta-analysis from self-determination theory. *Perspectives on Psychological Science*, 16(6), 1300–1323. https://doi.org/10.1177/1745691620966789
+- Gruber, M. J., Gelman, B. D., & Ranganath, C. (2014). States of curiosity modulate hippocampus-dependent learning via the dopaminergic circuit. *Neuron*, 84(2), 486–496. https://doi.org/10.1016/j.neuron.2014.08.060
+- Keller, N. E., Salvi, C., Leiker, E. K., Gruber, M. J., & Dunsmoor, J. E. (2024). States of epistemic curiosity interfere with memory for incidental scholastic facts. *npj Science of Learning*, 9. https://doi.org/10.1038/s41539-024-00234-w
+- Hidi, S., & Renninger, K. A. (2006). The four-phase model of interest development. *Educational Psychologist*, 41(2), 111–127. https://doi.org/10.1207/s15326985ep4102_4 (a theoretical model, not a finding)
+- Sundararajan, N., & Adesope, O. (2020). Keep it coherent: A meta-analysis of the seductive details effect. *Educational Psychology Review*, 32(3), 707–734. https://doi.org/10.1007/s10648-020-09522-4
+
+---
+
+## 13. Evidence review of 2026-11-16: what changed and why (Evidence-based)
+
+### 13.0 What prompted it
+
+Six weeks after v1 the database held 8 sessions, 3 of them started, and **no graded check at all**. Every started lesson was abandoned in the examples step after several turns of probing and explaining. With no check there is no mastery, nothing comes due, and there is no reason to return: the invariant "only checks update mastery" was sound, and the loop never got that far. The transcripts also showed a tutor that praised constantly ("You nailed it!") and accepted "yes" as an answer.
+
+Four literature reviews were run against the design (retrieval and spacing; AI tutors; motivation and sustained use; an audit of this document's own sources). Each change below names its source. Where the evidence is weak or the choice is a design guess, it says so. Sources marked † were confirmed from the abstract or a secondary summary, not the full text; check the number before quoting it elsewhere.
+
+One caution frames all of it: the best long-run trials of AI tutors find small effects (0.06–0.08 SD per year for Khanmigo; no effect on a standardized test in the 2026 LearnLM trial, despite better delayed re-test scores), and students reliably overestimate what they learned with AI help (Bastani et al. 2025). The realistic goal is a tool that makes proven study techniques (retrieval, spacing, feedback) the path of least resistance, not a tutor that teaches faster than a good course.
+
+### 13.1 Reviews recall first
+
+**Before:** a due review restarted the whole lesson at the probe. **Now:** a concept that was passed before, or taught and failed, opens with a graded question from memory. A pass ends the review; only a failed review is re-taught. A concept that merely failed a background diagnostic was never taught, so it still gets the lesson.
+
+- Retrieval practice beats restudy (g = 0.50, Rowland 2014†; g = 0.50 across 222 classroom studies, Yang et al. 2021†), more so with feedback.
+- Mixing reviews across concepts helps when the learner has to work out which idea applies (g = 0.42, Brunmair & Richter 2019; d = 0.83 in a preregistered classroom trial, Rohrer et al. 2020). So a review does not name its concept until the answer is graded, in the tutor's words and on screen. New concepts are still taught one at a time: interleaving does not help while reading or explaining new material.
+
+### 13.2 Each phase has a budget of replies
+
+**Now:** probe, explain, examples, repair and formal each allow a set number of learner replies (have-to / want-to: probe 1 / 3, explain 2 / 3, examples 4 / 5, repair 4, formal 3 / 4). Past it, the tutor's instructions tell it to answer briefly and advance. It is advice to the tutor, not a cut-off: the learner is never stopped mid-thought.
+
+- The numbers are a design choice; nothing in the literature gives them. The direction is supported: tutors that withhold explanations lose their learners (Deffarges et al. 2026: unrestricted chat beat Socratic hints on an immediate test and Socratic users progressively disengaged; Blasco & Charisi 2024: more engagement, no learning gain, rated less helpful), and low uptake is the binding constraint in the largest field trial (Oreopoulos & Low 2026: students messaged the tutor in 17% of the sessions where they made an error).
+- **Ask, then tell.** At most two questions in a row on one point; a learner who says they don't know, or asks to be told, gets a direct explanation and is then asked to restate it. The benefit of dialogue comes from the learner generating something, not from the tutor asking (ICAP, Chi & Wylie 2014†); human and step-based tutoring gain nothing from finer-grained questioning (VanLehn 2011†). §6 stands: Socratic by default when prerequisites are in place, and never to the point of stonewalling. The answer to an open check stays hidden.
+
+### 13.3 Mastery takes three spaced passes
+
+**Before:** two passes on different days. **Now:** three passed checks, each in a different session and on a later day than the last. A failed check moves the concept to `learning` and takes one pass away (the size of that penalty is a design choice). A pass on the same day as a fail shows the repair worked and does not count as a new spaced pass.
+
+- Successive relearning: one correct recall per session, repeated over 3–4 spaced sessions (Rawson & Dunlosky 2022†). One correct recall in each of three spaced sessions gave 68% retention a week later; three correct recalls in one session gave 26%. A higher criterion within the first session stops mattering after about three relearning sessions (Vaughn, Dunlosky & Rawson 2016†), so the first lesson still needs only one clean pass.
+- Most of this evidence is from definitions and key terms; for maths procedures the advantage is smaller (d = 0.28†).
+
+### 13.4 Grading: reference answer, per-idea decisions, new question each time
+
+- **Reference answer.** The question is generated together with a correct answer, which the judge grades against and the tutor receives only after the check resolves. Tutors that were given the solution and known mistakes helped or did no harm; plain chat lowered unassisted exam scores by 17% (Bastani et al. 2025†; Kestin et al. 2025; LearnLM 2026). Ungrounded hints failed quality checks 32% of the time (Pardos & Bhandari 2024†).
+- **Per-idea decisions, reasoning first, score computed in code.** The judge writes its reasoning, then decides each key idea separately with a quote from the answer; code computes the score (share of ideas shown, minus 0.25 per misconception). Reasoning before the verdict cut misclassification from 6.9% to 2.6% (Henkel et al. 2024†); analytic rubrics improve short-answer grading (Wu et al. 2024†). Agreement between LLM graders and humans is moderate and varies by item, and it is untested on MSc-level derivations, so the learner's override stays.
+- **Uncertain grades are labeled.** A score within 0.1 of the pass mark is flagged, and the UI says the grade was close. `JUDGE_SAMPLES` > 1 runs the judge several times and also flags disagreement; it defaults to 1 because the supporting studies are preprints and it multiplies cost.
+- **A different question every time** (the earlier questions are given to the generator). Answering different application questions on a concept transferred better than repeating one (Butler et al. 2017†); transfer of retrieval practice is real but near (d ≈ 0.40, Pan & Rickard 2018†). It also means the worked example shown after a failed check cannot serve as the answer to the next one.
+- `JUDGE_MODEL` is its own setting: the only writer of mastery should not change when the utility model does.
+
+### 13.5 Confidence before the grade, explanation after it
+
+- With every graded answer the learner says how sure they are (guessing / fairly sure / certain) before seeing the grade.
+- **Right but unsure:** the tutor explains why the answer is right, and the concept comes back sooner (FSRS rating *Hard*; the rating mapping is a design choice). Feedback roughly doubled later retention of low-confidence correct answers (Butler, Karpicke & Roediger 2008†).
+- **Sure and wrong:** the tutor states the contrast explicitly. Confident errors are corrected more readily after feedback (Butterfield & Metcalfe 2001†) and are also the ones most likely to return (Butler, Fazio & Marsh 2011†), which the failed-check schedule already covers.
+- **Every grade is explained**, including correct ones, and the result card lists which key ideas the answer showed once the check is resolved (never after a first failed attempt, where it would give the answer away). Elaborated feedback 0.49, correct answer 0.32, right/wrong only 0.05 (Van der Kleij et al. 2015†).
+- Not claimed: that rating confidence improves learning by itself (it does not; Double et al. 2018†). It is collected to route feedback.
+
+### 13.6 Spacing toward the exam
+
+- The latest allowed review is 15% of the remaining days before the exam (at least one day), instead of the day before. The best gap between a review and the test is roughly 10–20% of the time left at one to three months, and too long a gap costs much less than too short (Cepeda et al. 2008). That study used one review of trivia facts, so this is a guide, not an optimum.
+- FSRS stays at its default desired retention of 0.90. The published support for FSRS is predictive accuracy from its developers' own benchmark, not a learning-outcome comparison with other schedulers.
+- **Practice exam.** The plan page can propose everything studied so far, recalled from memory, weakest first, whether or not it is due. Practice tests raise exam performance (above) and lower test anxiety (g = −0.52, Yang et al. 2023†).
+
+### 13.7 Tone
+
+- Feedback is about the work: what is right, what is wrong and why, what to do next. No praise words, no remarks about effort or talent, no reassurance after an error. More than a third of feedback interventions lowered performance, most when they drew attention to the self (Kluger & DeNisi 1996†); praise is among the weakest forms of feedback (Wisniewski et al. 2020). Growth-mindset messaging has near-zero or contested effects (Sisk et al. 2018†; Macnamara & Burgoyne 2023†).
+- A one-word agreement outside a check is not built on; the learner is asked for the reasoning.
+- Lesson details: the probe targets the idea the explanation resolves (§4.2); a strong probe shortens the examples (expertise reversal: Tetzlaff et al. 2025†); examples are correct ones only (Barbieri et al. 2023†); in want-to mode the learner is told at the start that they will teach it back (Kobayashi 2024†).
+
+### 13.8 Product decisions
+
+The owner asked for the product decisions to be taken; these are the ones with evidence behind them.
+
+| Decision | Basis |
+|---|---|
+| Home opens on **Today**: one action per course (resume, review, or next new concept) with a time estimate | Lack of time is the most reported reason for dropping self-paced learning; the first action should be obvious and bounded |
+| Progress is shown toward a **finite goal** every time the app opens: mastered of total, and "to go" with days to the exam in have-to courses | Monitoring progress improves goal attainment (d = 0.40, Harkin et al. 2016†); "remaining" framing motivates when commitment is certain (Koo & Fishbach 2008†) |
+| **No streaks, points or badges** | Streaks raise usage in children and consumer apps, a broken streak lowers engagement (Silverman & Barasch 2023†), gamification effects fade around week 4 (Rodrigues et al. 2022†), and expected rewards undermine intrinsic motivation (Deci, Koestner & Ryan 1999†), which is the whole basis of want-to mode |
+| **No backlog counter.** Today shows what fits one session; a gap in studying is re-planned silently | Reasoned from the lapse literature; not directly tested |
+| The **system schedules**; the learner chooses course, mode, session length and what to drop from a plan | Learners misjudge effective study and drop items too early (Kornell & Bjork 2008†); a few meaningful choices help motivation (Patall et al. 2008†) |
+| **No calibration chart or analytics dashboard**; the Progress tab stays a table plus session history | Dashboards show negligible achievement effects (Kaliisa et al. 2024†); calibration feedback has mixed effects and can backfire |
+| **No reminders or notifications** yet | Reminders raise studying on reminder days and lower it on others, with no test-score gain (Nobbe et al. 2024†); one opt-in reminder at a time the learner picked is the only defensible form |
+| The session ends with a **summary and the next review date** | Planning prompts give a short-lived bump at best (Kizilcec et al. 2020†); showing the next date costs nothing |
+| The Gemini key is entered **in the app**; courses and decks can be deleted; past sessions and their cost are listed | Product hygiene; no research claim |
+
+### 13.9 Considered and not adopted
+
+| Idea | Why not |
+|---|---|
+| Hints only on request | One small study favours on-demand hints (d = 0.35, N = 61; Razzaq & Heffernan 2010). With verbatim grading, a "give me a hint" reply could be submitted as the answer and use up the second attempt. Revisit with a dedicated hint button. |
+| More hint levels | Intermediate levels are clicked through (68% viewed for under a second; Aleven et al. 2016†) |
+| A contested grade triggers a re-check instead of an override | Support is weak (small studies, no learning outcomes), and the owner decided on the override to measure judge quality |
+| Several correct recalls in the first session | Later sessions override it (§13.3) |
+| Deliberately delayed feedback | The timing evidence is split |
+| Requiring handwritten answers | No retrieval-practice evidence; the note-taking effect did not replicate (Urry et al. 2021†) |
+| Grading a photo of a derivation directly (§10.4) | Vision models find handwritten errors far better than they locate or correct them (best 77% correction, FERMAT 2025†). When this is built: transcribe, let the learner confirm the transcription, then grade the text |
+| Feeding the tutor more learner history | At most a small gain over question-plus-misconception context (LearnLM 2026) |
+
+### 13.10 How to tell whether it worked
+
+Engagement, time on task and satisfaction diverged from learning in several of the studies above, so they are not the measure. The measures are: (1) share of started lessons that reach a graded check (was 0 of 3); (2) pass rate on delayed reviews, which are unassisted by construction; (3) how often an uncertain grade is overridden versus a confident one, as a check on the judge; (4) whether the owner is still using it after week 3.
+
+### 13.11 Sources for this section
+
+A title in [square brackets] describes the work; the exact title was not confirmed. Find those by the identifier given.
+
+**Retrieval, spacing, mastery**
+- Rawson, K. A., & Dunlosky, J. (2022). [Review of successive relearning]. *Current Directions in Psychological Science*. https://doi.org/10.1177/09637214221100484
+- Rawson, K. A., & Dunlosky, J. (2011). [Schedules of retrieval practice for durable and efficient learning]. *JEP: General*. https://doi.org/10.1037/a0023956
+- Vaughn, K. E., Dunlosky, J., & Rawson, K. A. (2016). [Does relearning override the effect of the initial learning criterion?]. *Memory & Cognition*.
+- Rowland, C. A. (2014). The effect of testing versus restudy on retention. *Psychological Bulletin*, 140(6), 1432–1463. https://doi.org/10.1037/a0037559
+- Yang, C., Luo, L., Vadillo, M. A., Yu, R., & Shanks, D. R. (2021). [Meta-analysis of quizzing in the classroom]. *Psychological Bulletin*, 147(4), 399–435.
+- Yang, C., Li, J., Zhao, W., Luo, L., & Shanks, D. R. (2023). [Meta-analysis of practice tests and test anxiety]. *Educational Psychology Review*, 35, 87. https://doi.org/10.1007/s10648-023-09801-w
+- Cepeda, N. J., Vul, E., Rohrer, D., Wixted, J. T., & Pashler, H. (2008). Spacing effects in learning: A temporal ridgeline of optimal retention. *Psychological Science*, 19(11), 1095–1102. https://doi.org/10.1111/j.1467-9280.2008.02209.x
+- Brunmair, M., & Richter, T. (2019). Similarity matters: A meta-analysis of interleaved learning. *Psychological Bulletin*, 145(11). https://doi.org/10.1037/bul0000209
+- Rohrer, D., Dedrick, R. F., Hartwig, M. K., & Cheung, C.-N. (2020). A randomized controlled trial of interleaved mathematics practice. *Journal of Educational Psychology*, 112(1), 40–52. https://doi.org/10.1037/edu0000367
+- Butler, A. C., Black-Maier, A. C., Raley, N. D., & Marsh, E. J. (2017). Retrieving and applying knowledge to different examples promotes transfer of learning. *JEP: Applied*, 23(4), 433–446. https://doi.org/10.1037/xap0000142
+- Pan, S. C., & Rickard, T. C. (2018). Transfer of test-enhanced learning. *Psychological Bulletin*, 144(7), 710–756. https://doi.org/10.1037/bul0000151
+- St. Hilaire, K. J., Chan, J. C. K., & Ahn, D. (2024). [Preregistered meta-analysis of the prequestion effect]. *Psychonomic Bulletin & Review*, 31, 411–441.
+
+**Feedback and confidence**
+- Van der Kleij, F. M., Feskens, R. C. W., & Eggen, T. J. H. M. (2015). Effects of feedback in a computer-based learning environment on students' learning outcomes. *Review of Educational Research*, 85(4). https://doi.org/10.3102/0034654314564881
+- Wisniewski, B., Zierer, K., & Hattie, J. (2020). The power of feedback revisited. *Frontiers in Psychology*, 10, 3087. https://doi.org/10.3389/fpsyg.2019.03087
+- Kluger, A. N., & DeNisi, A. (1996). The effects of feedback interventions on performance. *Psychological Bulletin*, 119(2), 254–284.
+- Butterfield, B., & Metcalfe, J. (2001). Errors committed with high confidence are hypercorrected. *JEP: Learning, Memory, and Cognition*, 27(6).
+- Butler, A. C., Karpicke, J. D., & Roediger, H. L. (2008). Correcting a metacognitive error: Feedback increases retention of low-confidence correct responses. *JEP: LMC*, 34(4), 918–928.
+- Butler, A. C., Fazio, L. K., & Marsh, E. J. (2011). The hypercorrection effect persists over a week, but high-confidence errors return. *Psychonomic Bulletin & Review*, 18, 1238–1244.
+- Double, K. S., Birney, D. P., & Walker, S. A. (2018). [Meta-analysis of reactivity to judgements of learning]. *Memory*.
+- Sisk, V. F., et al. (2018). To what extent and under which circumstances are growth mind-sets important to academic achievement? *Psychological Science*, 29(4), 549–571. https://doi.org/10.1177/0956797617739704
+- Macnamara, B. N., & Burgoyne, A. P. (2023). Do growth mindset interventions impact students' academic achievement? *Psychological Bulletin*, 149(3–4), 133–173.
+
+**Explaining, examples, prior knowledge**
+- Bisra, K., Liu, Q., Nesbit, J. C., Salimi, F., & Winne, P. H. (2018). Inducing self-explanation: A meta-analysis. *Educational Psychology Review*, 30, 703–725. https://doi.org/10.1007/s10648-018-9434-x
+- Kobayashi, K. (2024). [Meta-analysis of learning by teaching with and without teaching expectancy]. *Educational Psychology Review*. https://doi.org/10.1007/s10648-024-09871-4
+- Barbieri, C. A., et al. (2023). [Meta-analysis of the worked examples effect on mathematics performance]. *Educational Psychology Review*. https://doi.org/10.1007/s10648-023-09745-1
+- Tetzlaff, L., Simonsmeier, B., Peters, T., & Brod, G. (2025). [Meta-analysis of the expertise reversal effect]. *Learning and Instruction*, 98, 102142. https://doi.org/10.1016/j.learninstruc.2025.102142
+
+**AI tutors, Socratic dialogue, hints, grading**
+- Bastani, H., et al. (2025). [Generative AI without guardrails can harm learning: field experiment in high-school maths]. *PNAS*, 122(26), e2422633122.
+- Kestin, G., et al. (2025). [AI tutoring versus in-class active learning in introductory physics, crossover trial]. *Scientific Reports*. https://doi.org/10.1038/s41598-025-97652-6
+- LearnLM team & Eedi (2026). [Expanded randomized trial of AI tutoring in UK schools] (Google technical report, 2026-10-29, not peer reviewed). https://services.google.com/fh/files/misc/learnlm_oct26.pdf
+- Oreopoulos, P., & Low, C. (2026). [Two-year cluster-randomized trial of Khanmigo in Tennessee middle schools]. NBER Working Paper 35620.
+- Pardos, Z. A., & Bhandari, S. (2024). [ChatGPT-generated hints versus human-authored hints in mathematics]. *PLOS ONE*, 19(5), e0304013.
+- Deffarges, Kosmyna, & Maes (2026). [Socratic hints versus unrestricted chat, N = 50]. arXiv:2609.00584.
+- Blasco, A., & Charisi, V. (2024). [Socratic versus non-Socratic AI chatbot with high-school students, N = 122]. SSRN 5040921.
+- VanLehn, K. (2011). The relative effectiveness of human tutoring, intelligent tutoring systems, and other tutoring systems. *Educational Psychologist*, 46(4), 197–221.
+- Chi, M. T. H., & Wylie, R. (2014). The ICAP framework. *Educational Psychologist*, 49, 219–243.
+- Koedinger, K. R., & Aleven, V. (2007). Exploring the assistance dilemma in experiments with cognitive tutors. *Educational Psychology Review*, 19, 239–264.
+- Aleven, V., Roll, I., McLaren, B. M., & Koedinger, K. R. (2016). Help helps, but only so much. *IJAIED*, 26, 205–223. https://doi.org/10.1007/s40593-015-0089-1
+- Razzaq, L., & Heffernan, N. T. (2010). Hints: Is it better to give or wait to be asked? *Intelligent Tutoring Systems 2010*.
+- Henkel, O., et al. (2024). [LLM grading of open-response maths answers on the AMMORE dataset]. arXiv:2409.17904.
+- Wu, Zhai, et al. (2024). [Analytic rubrics for LLM scoring of science short answers]. arXiv:2407.18328.
+- Nath, Bathina, Khan, & Khapra (2025). [FERMAT: vision-language models evaluating handwritten maths]. *ACL 2025* (aclanthology 2025.acl-long.720).
+
+**Motivation and sustained use**
+- Harkin, B., et al. (2016). Does monitoring goal progress promote goal attainment? *Psychological Bulletin*, 142(2), 198–229. https://doi.org/10.1037/bul0000025
+- Koo, M., & Fishbach, A. (2008). Dynamics of self-regulation: How (un)accomplished goal actions affect motivation. *JPSP*, 94(2), 183–195.
+- Deci, E. L., Koestner, R., & Ryan, R. M. (1999). A meta-analytic review of experiments examining the effects of extrinsic rewards on intrinsic motivation. *Psychological Bulletin*, 125(6), 627–668.
+- Silverman, J., & Barasch, A. (2023). On or off track: How (broken) streaks affect consumer decisions. *Journal of Consumer Research*, 49(6), 1095–1117. https://doi.org/10.1093/jcr/ucac029
+- Rodrigues, L., et al. (2022). [Novelty and familiarization effects of gamification over 14 weeks]. *Int. J. Educ. Technol. High. Educ.*, 19, 13. https://doi.org/10.1186/s41239-021-00314-6
+- Kornell, N., & Bjork, R. A. (2008). Optimising self-regulated study: The benefits—and costs—of dropping flashcards. *Memory*, 16(2), 125–136.
+- Patall, E. A., Cooper, H., & Robinson, J. C. (2008). The effects of choice on intrinsic motivation and related outcomes. *Psychological Bulletin*, 134(2), 270–300. https://doi.org/10.1037/0033-2909.134.2.270
+- Kaliisa, R., et al. (2024). [Systematic review of learning analytics dashboards and achievement]. *LAK '24*. arXiv:2312.15042.
+- Nobbe, L., Breitwieser, J., Biedermann, D., & Brod, G. (2024). [Study reminders raise studying on reminder days and lower it on others]. *npj Science of Learning*. https://doi.org/10.1038/s41539-024-00253-7
+- Kizilcec, R. F., et al. (2020). Scaling up behavioral science interventions in online education. *PNAS*, 117(26). https://doi.org/10.1073/pnas.1921417117
+- Urry, H. L., et al. (2021). [Replication of the longhand versus laptop note-taking effect]. *Psychological Science*, 32(3). https://doi.org/10.1177/0956797620965541
