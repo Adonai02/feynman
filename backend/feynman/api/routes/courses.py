@@ -1,4 +1,7 @@
-from datetime import date
+import json
+import shutil
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, UploadFile
 from fastapi.responses import FileResponse
@@ -100,6 +103,111 @@ def patch_course(course_id: int, body: CoursePatch):
         conn.close()
 
 
+@router.delete("/courses/{course_id}")
+def delete_course(course_id: int):
+    """Delete a course with everything learned in it: syllabus, checks, sessions, uploaded PDFs and rendered pages.
+    LLM usage rows stay, so cost totals remain true."""
+    deps = get_deps()
+    conn = deps.db()
+    try:
+        _course_or_404(conn, course_id)
+        doc_ids = [d["id"] for d in repo.list_documents(conn, course_id)]
+        with transaction(conn):
+            _drop_page_index(conn, doc_ids)
+            conn.execute("DELETE FROM courses WHERE id = ?", (course_id,))
+    finally:
+        conn.close()
+    shutil.rmtree(deps.settings.pdf_dir / str(course_id), ignore_errors=True)
+    for doc_id in doc_ids:
+        shutil.rmtree(deps.settings.pages_dir / str(doc_id), ignore_errors=True)
+    return {"ok": True}
+
+
+def _drop_page_index(conn, doc_ids: list[int]) -> None:
+    """The full-text index is a virtual table with no foreign keys, so its rows go by hand."""
+    for doc_id in doc_ids:
+        conn.execute(
+            "DELETE FROM pages_fts WHERE page_id IN (SELECT id FROM pages WHERE document_id = ?)", (doc_id,)
+        )
+
+
+RESUME_WINDOW = timedelta(days=2)
+
+
+@router.get("/today")
+def today():
+    """What there is to do right now, across courses: sessions to resume, reviews due, new concepts ready."""
+    conn = get_deps().db()
+    try:
+        now = datetime.now(timezone.utc)
+        out = []
+        for c in repo.list_courses(conn):
+            concepts = repo.list_concepts(conn, c["id"])
+            by_id = {k["id"]: k for k in concepts}
+            due = [
+                k
+                for k in concepts
+                if k["state"]["mastery"] != "unseen"
+                and k["state"]["due_at"]
+                and datetime.fromisoformat(k["state"]["due_at"]) <= now
+            ]
+            new = [
+                k
+                for k in concepts
+                if k["state"]["mastery"] == "unseen"
+                and k["source"] != "llm"
+                and all(by_id.get(p, {}).get("state", {}).get("mastery") != "learning" for p in k["prereq_ids"])
+            ]
+            upcoming = sorted(
+                k["state"]["due_at"]
+                for k in concepts
+                if k["state"]["mastery"] != "unseen" and k["state"]["due_at"] and k not in due
+            )
+            open_session = conn.execute(
+                "SELECT s.id, s.chosen_plan_json, s.current_index,"
+                " COALESCE((SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id), s.started_at)"
+                "   AS last_event_at"
+                " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL AND s.ended_at IS NULL"
+                " ORDER BY s.id DESC LIMIT 1",
+                (c["id"],),
+            ).fetchone()
+            resume = None
+            # A session left for days is not "in progress" any more: what is due matters more than where
+            # an old lesson stopped. It can still be reopened from the course page.
+            fresh = open_session and now - datetime.fromisoformat(open_session["last_event_at"]) <= RESUME_WINDOW
+            if fresh:
+                plan = json.loads(open_session["chosen_plan_json"] or "[]")
+                index = min(open_session["current_index"], len(plan) - 1) if plan else 0
+                resume = {
+                    "session_id": open_session["id"],
+                    "concept": plan[index]["name"] if plan else None,
+                    "last_event_at": open_session["last_event_at"],
+                }
+            last = conn.execute(
+                "SELECT MAX(ch.created_at) FROM checks ch JOIN concepts k ON k.id = ch.concept_id WHERE k.course_id = ?",
+                (c["id"],),
+            ).fetchone()[0]
+            out.append(
+                {
+                    "course_id": c["id"],
+                    "name": c["name"],
+                    "mode": c["default_mode"],
+                    "exam_date": c["exam_date"],
+                    "due": len(due),
+                    "due_names": [k["name"] for k in sorted(due, key=lambda k: k["state"]["due_at"])[:3]],
+                    "new_ready": len(new),
+                    "next_new": new[0]["name"] if new else None,
+                    "next_due_at": upcoming[0] if upcoming else None,
+                    "concepts": len(concepts),
+                    "resume": resume,
+                    "last_check_at": last,
+                }
+            )
+        return out
+    finally:
+        conn.close()
+
+
 @router.post("/courses/{course_id}/documents")
 async def upload_documents(course_id: int, files: list[UploadFile], background: BackgroundTasks):
     deps = get_deps()
@@ -144,6 +252,27 @@ def retry_document(document_id: int, background: BackgroundTasks):
     finally:
         conn.close()
     background.add_task(ingest_document, deps, document_id)
+    return {"ok": True}
+
+
+@router.delete("/documents/{document_id}")
+def delete_document(document_id: int):
+    """Remove a deck and its pages. Concepts stay (their progress is the learner's), minus the page links."""
+    deps = get_deps()
+    conn = deps.db()
+    try:
+        doc = repo.get_document(conn, document_id)
+        if doc is None:
+            raise HTTPException(404, "Document not found")
+        if doc["status"] == "processing":
+            raise HTTPException(409, "This document is still being read. Try again when it has finished.")
+        with transaction(conn):
+            _drop_page_index(conn, [document_id])
+            conn.execute("DELETE FROM documents WHERE id = ?", (document_id,))
+    finally:
+        conn.close()
+    Path(doc["path"]).unlink(missing_ok=True)
+    shutil.rmtree(deps.settings.pages_dir / str(document_id), ignore_errors=True)
     return {"ok": True}
 
 

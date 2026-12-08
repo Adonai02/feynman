@@ -10,7 +10,7 @@ import sqlite3
 from datetime import datetime, timezone
 
 from feynman.checks.generate import concept_material
-from feynman.checks.judge import JudgeVerdict, judge_answer
+from feynman.checks.judge import JudgeVerdict, judge_answer, score_verdict
 from feynman.db import repo
 from feynman.db.conn import now_iso
 from feynman.learner.mastery import apply_check_result
@@ -18,6 +18,23 @@ from feynman.llm.client import LLMClient
 from feynman.tutor.router import response_for
 
 MAX_ATTEMPTS = 2
+
+
+UNCERTAIN_MARGIN = 0.1
+
+
+def _judge(llm, model, samples: int, **kw) -> tuple[JudgeVerdict, float, list[str], bool]:
+    """Run the judge `samples` times and keep the middle verdict. Returns (verdict, score, hits, split):
+    `split` is True when the runs disagree on pass/fail at any threshold between their scores."""
+    key_ideas = kw["rubric"]["key_ideas"]
+    runs = []
+    for _ in range(max(1, samples)):
+        verdict = judge_answer(llm, model, temperature=0 if samples <= 1 else 0.4, **kw)
+        score, hits = score_verdict(verdict, key_ideas)
+        runs.append((score, verdict, hits))
+    runs.sort(key=lambda r: r[0])
+    score, verdict, hits = runs[len(runs) // 2]
+    return verdict, score, hits, runs[0][0] != runs[-1][0]
 
 
 def grade_attempt(
@@ -33,15 +50,19 @@ def grade_attempt(
     answer: str,
     attempt_no: int,
     rubric: dict,
+    confidence: str | None = None,
+    reference_answer: str | None = None,
+    samples: int = 1,
     now: datetime | None = None,
     fuzz: bool = True,
 ) -> dict:
     now = now or datetime.now(timezone.utc)
     concept = repo.get_concept(conn, concept_id)
     material, _ = concept_material(conn, concept)
-    verdict: JudgeVerdict = judge_answer(
+    verdict, score, hits, split = _judge(
         llm,
         model,
+        samples,
         concept=concept,
         kind=kind,
         question=question,
@@ -49,15 +70,22 @@ def grade_attempt(
         attempt_no=attempt_no,
         rubric=rubric,
         material=material,
+        reference_answer=reference_answer,
     )
-    passed = verdict.score >= pass_threshold
+    passed = score >= pass_threshold
     final = passed or kind == "diagnostic" or attempt_no >= MAX_ATTEMPTS
     failure_type = None if passed else (verdict.failure_type or "wrong_model")
+    # A grade near the pass mark, or one the judge did not reproduce, is shown as uncertain so the
+    # learner knows this is the kind of grade worth contesting.
+    uncertain = split or abs(score - pass_threshold) < UNCERTAIN_MARGIN
+    if confidence not in ("low", "medium", "high"):
+        confidence = None
 
     cur = conn.execute(
         "INSERT INTO checks (concept_id, session_id, kind, prompt, answer, attempt_no, final, score, passed, rubric_id,"
-        " rubric_hits_json, misconceptions_json, failure_type, feedback, judge_model, created_at)"
-        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        " rubric_hits_json, misconceptions_json, failure_type, feedback, judge_model, confidence, reference_answer,"
+        " uncertain, created_at)"
+        " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             concept_id,
             session_id,
@@ -66,14 +94,17 @@ def grade_attempt(
             answer,
             attempt_no,
             int(final),
-            verdict.score,
+            score,
             int(passed),
             rubric["id"],
-            json.dumps(verdict.rubric_hits),
+            json.dumps(hits),
             json.dumps(verdict.misconceptions),
             failure_type,
             verdict.feedback_for_tutor,
             model,
+            confidence,
+            reference_answer or None,
+            int(uncertain),
             now_iso(),
         ),
     )
@@ -105,14 +136,19 @@ def grade_attempt(
         "check_id": check_id,
         "passed": passed,
         "final": final,
-        "score": round(verdict.score, 2),
+        "score": round(score, 2),
         "attempt_no": attempt_no,
         "attempts_left": 0 if final else MAX_ATTEMPTS - attempt_no,
         "failure_type": failure_type,
-        "rubric_hits": verdict.rubric_hits,
+        "rubric_hits": hits,
+        "key_ideas": [{"idea": k, "shown": k in hits} for k in rubric["key_ideas"]],
         "misconceptions": verdict.misconceptions,
         "feedback_for_tutor": verdict.feedback_for_tutor,
+        "confidence": confidence,
+        "uncertain": uncertain,
         "router": router_response,
         "mastery": new_state["mastery"] if new_state else None,
+        "spaced_passes": new_state["spaced_passes"] if new_state else None,
+        "counted": new_state["counted"] if new_state else None,
         "due_at": new_state["due_at"] if new_state else None,
     }

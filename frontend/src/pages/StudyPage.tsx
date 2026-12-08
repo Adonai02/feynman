@@ -1,17 +1,18 @@
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { Link, useLocation, useParams } from 'react-router-dom'
-import { api, ApiError, MASTERY_LABEL, stream } from '../api'
+import { useLocation, useParams } from 'react-router-dom'
+import { api, ApiError, masteryText, stream } from '../api'
 import type { SimAction } from '../components/SimulationCard'
 import { fadeThrough, rise } from '../motion'
 import { Composer } from '../study/Composer'
 import { Menu, Panel } from '../study/icons'
 import { deriveLesson, phaseLabel, sideThreads, type SimItem } from '../study/lesson'
 import { LoopRail } from '../study/LoopRail'
+import { SessionEnd } from '../study/SessionEnd'
 import { SideChatStack } from '../study/SideChatStack'
 import { Transcript } from '../study/Transcript'
 import { Workbench, type WorkbenchItem } from '../study/Workbench'
-import type { Course, Mode, Session, StudyEvent } from '../types'
+import type { Confidence, Course, Mode, Session, StudyEvent } from '../types'
 
 function useMedia(query: string): boolean {
   const [matches, setMatches] = useState(() => window.matchMedia(query).matches)
@@ -165,11 +166,12 @@ export function StudyPage() {
     return () => clearTimeout(t)
   }, [notice])
 
-  function send(text: string) {
+  function send(text: string, confidence?: Confidence) {
     if ((!text && !simActions.length) || busy || ended) return
     const events = simActions.length ? simActions : undefined
     setSimActions([])
-    runStream(`/sessions/${sid}/messages`, { text, sim_events: events })
+    // Confidence belongs to a graded answer, so it is sent only while a check is open.
+    runStream(`/sessions/${sid}/messages`, { text, sim_events: events, confidence: locked ? confidence : undefined })
   }
 
   async function sendSide(text: string, thread: number | null) {
@@ -202,12 +204,16 @@ export function StudyPage() {
     setSideOpen(true)
   }
 
-  async function override(checkId: number, passed: boolean) {
-    const reason = window.prompt(passed ? 'Why should this count as a pass?' : 'Why should this count as a fail?')
-    if (!reason) return
+  async function override(checkId: number, passed: boolean, reason: string) {
     try {
-      const r = await api<{ mastery: string }>(`/checks/${checkId}/override`, { method: 'POST', json: { passed, reason } })
-      setOverrides((o) => ({ ...o, [checkId]: `Counted as ${passed ? 'passed' : 'failed'} · now ${MASTERY_LABEL[r.mastery]?.toLowerCase()}` }))
+      const r = await api<{ mastery: string; spaced_passes?: number | null }>(`/checks/${checkId}/override`, {
+        method: 'POST',
+        json: { passed, reason },
+      })
+      setOverrides((o) => ({
+        ...o,
+        [checkId]: `Counted as ${passed ? 'passed' : 'failed'} · now ${masteryText(r.mastery, r.spaced_passes).toLowerCase()}`,
+      }))
     } catch (err) {
       setError((err as Error).message)
     }
@@ -239,12 +245,15 @@ export function StudyPage() {
 
   // A failed turn, or one cut off because the page was left mid-reply (no error event then).
   const lastError = (main.length > 0 && main[main.length - 1].type === 'error') || Boolean(session.tutor?.can_retry)
+  // The backend rejects new messages until the cut-off turn is retried.
+  const needsRetry = Boolean(session.tutor?.can_retry)
   const thread =
     activeThread === null
       ? null
       : (threads.find((t) => t.thread === activeThread) ?? (activeThread === undefined ? threads[threads.length - 1] : null) ?? null)
   const phase = lesson.phase
-  const headLabel = ended ? 'Session finished' : phase ? (phase === 'DONE' ? 'Done' : phaseLabel(phase, session.mode)) : 'Starting'
+  const phaseText = phase ? (phase === 'DONE' ? 'Done' : lesson.review && phase === 'CHECK' ? 'Recall' : phaseLabel(phase, session.mode)) : 'Starting'
+  const headLabel = ended ? 'Session finished' : lesson.position ? `${lesson.position} · ${phaseText}` : phaseText
 
   return (
     <div className="study-layout">
@@ -274,7 +283,7 @@ export function StudyPage() {
                 {headLabel}
               </motion.span>
             </AnimatePresence>
-            <h1>{lesson.concept ? lesson.concept.name : 'Starting…'}</h1>
+            <h1>{lesson.title ?? 'Starting…'}</h1>
           </div>
           <AnimatePresence>
             {items.length > 0 && !wbOpen && !locked && (
@@ -313,6 +322,7 @@ export function StudyPage() {
                 </div>
               )}
               {error && <p className="error-text">{error}</p>}
+              {ended && <SessionEnd blocks={lesson.blocks} courseId={session.course_id} />}
             </div>
           </div>
         </div>
@@ -325,12 +335,7 @@ export function StudyPage() {
               </motion.div>
             )}
           </AnimatePresence>
-          {ended ? (
-            <motion.div className="session-end card" variants={rise} initial="hidden" animate="shown">
-              <strong>Session finished.</strong>
-              <Link to={`/courses/${session.course_id}?tab=progress`}>See your progress</Link>
-            </motion.div>
-          ) : (
+          {!ended && (
             <>
               <SideChatStack
                 thread={thread}
@@ -346,7 +351,8 @@ export function StudyPage() {
               <Composer
                 check={lesson.openCheck}
                 busy={busy}
-                disabled={!session.started_at && !busy}
+                disabled={(!session.started_at && !busy) || needsRetry}
+                needsRetry={needsRetry}
                 simActions={simActions.length}
                 onSend={send}
                 onShareSim={() => send('')}

@@ -2,8 +2,10 @@
 
 Invariants (FEYNMAN_DESIGN.md §5.3):
 - Only graded checks change mastery. A learner saying they understand never counts.
-- `mastered` requires a delayed pass: a passed check in a later session, on a later
-  calendar day, after the first pass.
+- `mastered` requires spaced successes: MASTERY_PASSES passed checks, each in a different
+  session and on a later calendar day than the one before (successive relearning: Rawson &
+  Dunlosky 2022 recommend one correct recall in each of 3-4 spaced sessions; §13.3).
+- A failed check moves the concept to `learning` and takes one counted pass away.
 """
 
 import json
@@ -13,7 +15,19 @@ from datetime import datetime, timezone
 from feynman.db import repo
 from feynman.learner.scheduler import cap_due_for_exam, rating_for, review
 
-STATE_FIELDS = ("mastery", "passed_once_session_id", "passed_once_at", "fsrs_card_json", "due_at", "last_review_at")
+MASTERY_PASSES = 3
+
+# passed_once_session_id / passed_once_at hold the session and time of the last result that counted
+# (the last counted pass, or the last fail), so the next pass can be checked for "later session, later day".
+STATE_FIELDS = (
+    "mastery",
+    "spaced_passes",
+    "passed_once_session_id",
+    "passed_once_at",
+    "fsrs_card_json",
+    "due_at",
+    "last_review_at",
+)
 
 
 class MasteryError(RuntimeError):
@@ -24,23 +38,26 @@ def next_mastery(
     current: str,
     passed: bool,
     *,
+    spaced_passes: int,
     session_id: int | None,
     passed_once_session_id: int | None,
     passed_once_at: str | None,
     now: datetime,
-) -> str:
+) -> tuple[str, int, bool]:
+    """Returns (mastery, spaced_passes, counted): `counted` says whether this result moved the count."""
     if not passed:
-        return "learning"
-    if current in ("unseen", "learning"):
-        return "passed_once"
-    if current == "passed_once":
+        return "learning", max(0, spaced_passes - 1), True
+    if spaced_passes == 0:
+        counted = True
+    else:
         later_session = session_id is not None and session_id != passed_once_session_id
         later_day = (
             passed_once_at is not None
             and now.astimezone().date() > datetime.fromisoformat(passed_once_at).astimezone().date()
         )
-        return "mastered" if later_session and later_day else "passed_once"
-    return "mastered"
+        counted = later_session and later_day
+    count = spaced_passes + (1 if counted else 0)
+    return ("mastered" if count >= MASTERY_PASSES else "passed_once"), count, counted
 
 
 def apply_check_result(
@@ -99,22 +116,21 @@ def effective_passed(check: dict) -> bool:
 
 def _transition(conn: sqlite3.Connection, check: dict, prior: dict, now: datetime, fuzz: bool) -> dict:
     passed = effective_passed(check)
-    mastery = next_mastery(
+    mastery, spaced_passes, counted = next_mastery(
         prior["mastery"],
         passed,
+        spaced_passes=prior.get("spaced_passes") or 0,
         session_id=check["session_id"],
         passed_once_session_id=prior["passed_once_session_id"],
         passed_once_at=prior["passed_once_at"],
         now=now,
     )
-    if mastery == "passed_once" and prior["mastery"] != "passed_once":
+    if counted:
         po_session, po_at = check["session_id"], now.isoformat()
-    elif mastery in ("passed_once", "mastered"):
-        po_session, po_at = prior["passed_once_session_id"], prior["passed_once_at"]
     else:
-        po_session, po_at = None, None
+        po_session, po_at = prior["passed_once_session_id"], prior["passed_once_at"]
 
-    card_json, due = review(prior["fsrs_card_json"], rating_for(passed, check["attempt_no"], check["score"]), now, fuzz)
+    card_json, due = review(prior["fsrs_card_json"], rating_for(passed, check["attempt_no"], check["score"], check.get("confidence")), now, fuzz)
     course = conn.execute(
         "SELECT c.exam_date, s.mode FROM concepts k JOIN courses c ON c.id = k.course_id"
         " LEFT JOIN sessions s ON s.id = ? WHERE k.id = ?",
@@ -125,6 +141,7 @@ def _transition(conn: sqlite3.Connection, check: dict, prior: dict, now: datetim
 
     state = {
         "mastery": mastery,
+        "spaced_passes": spaced_passes,
         "passed_once_session_id": po_session,
         "passed_once_at": po_at,
         "fsrs_card_json": card_json,
@@ -132,9 +149,10 @@ def _transition(conn: sqlite3.Connection, check: dict, prior: dict, now: datetim
         "last_review_at": now.isoformat(),
     }
     conn.execute(
-        "UPDATE concept_state SET mastery = :mastery, passed_once_session_id = :passed_once_session_id,"
+        "UPDATE concept_state SET mastery = :mastery, spaced_passes = :spaced_passes, passed_once_session_id = :passed_once_session_id,"
         " passed_once_at = :passed_once_at, fsrs_card_json = :fsrs_card_json, due_at = :due_at,"
         " last_review_at = :last_review_at WHERE concept_id = :concept_id",
         {**state, "concept_id": check["concept_id"]},
     )
-    return state
+    # Not stored: whether this result moved the count (a pass on the same day as the last one does not).
+    return {**state, "counted": counted}

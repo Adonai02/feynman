@@ -46,25 +46,39 @@ def phase_goal(phase: str, mode: str, state: dict) -> str:
         if mode == "have_to":
             return (
                 "Goal: a quick prediction question (1-2 minutes) that makes the learner commit to a guess about this "
-                "concept before any explanation. Do not explain yet. After they answer, acknowledge their reasoning "
-                "without grading it, then advance to EXPLAIN."
+                "concept before any explanation. Aim it at the one idea the explanation will resolve: a first attempt "
+                "helps for what it asked about and not for the rest. Do not explain yet. After they answer, "
+                "acknowledge their reasoning without grading it, then advance to EXPLAIN. If the prediction was right "
+                "and well reasoned, say so, keep the explanation short and give fewer examples."
             )
         return (
-            "Goal: pose an open problem the learner can attempt before instruction (productive struggle). Let them "
-            "try; ask follow-ups that expose their reasoning. Do not explain yet. Then advance to EXPLAIN."
+            "Goal: pose an open problem the learner can attempt before instruction (productive struggle), aimed at "
+            "the idea the explanation will resolve. Tell them up front that at the end they will explain this concept "
+            "back as if teaching it: expecting to teach is what makes explaining work. Let them try; ask follow-ups "
+            "that expose their reasoning. Do not explain yet. Then advance to EXPLAIN."
         )
     if phase == phases.EXPLAIN:
         return (
             "Goal: an easy, intuitive explanation grounded in the course pages (read them first). Concrete before "
-            "abstract. Connect to what the learner said in the probe. Then advance to EXAMPLES."
+            "abstract. Build on what the learner said in the probe: name what their attempt got right and where it "
+            "breaks. Then advance to EXAMPLES."
         )
     if phase == phases.EXAMPLES:
         return (
             "Goal: 2-3 varied examples, moving concrete → worked → faded: fully worked first, then one where the "
-            "learner completes the last steps. When the learner can do a faded example, advance to CHECK."
+            "learner completes the last steps. Use correct examples only. If the learner already showed they can do "
+            "this (a strong probe, or a faded example done cleanly), skip the remaining examples: extra guidance "
+            "slows a learner who is ahead. When the learner can do a faded example, advance to CHECK."
         )
     if phase == phases.CHECK:
         kind = "quiz" if mode == "have_to" else "explain_back"
+        if state.get("review") and not state.get("graded_any"):
+            return (
+                "Goal: this is a spaced review of a concept the learner studied before. Recalling it from memory is "
+                "the review, so do not re-explain, recap or hint first. Say in one sentence that this is a review "
+                f"from memory, call start_check(kind='{kind}'), ask the question, wait for the answer, then call "
+                "submit_answer_for_grading. Follow the instruction in the grading result."
+            )
         return (
             f"Goal: test understanding. Call start_check(kind='{kind}'), ask the question, wait for the answer, then "
             "call submit_answer_for_grading. Follow the instruction in the grading result."
@@ -83,6 +97,29 @@ def phase_goal(phase: str, mode: str, state: dict) -> str:
             "design that uses the concept. Give feedback, then advance to DONE."
         )
     return "The concept is finished. Wrap up in at most 3 sentences: what they now understand and what remains shaky. No new questions."
+
+
+def pacing_line(state: dict) -> str:
+    """Tells the tutor when a phase has run long. Lessons that never reach a graded check teach nothing
+    the learner model can use, so the budget pushes toward the check."""
+    budget = phases.turn_budget(state["phase"], state["mode"])
+    used = state.get("phase_turns", 0)
+    check = state.get("check")
+    if budget is None or used < budget or (check and not check.get("resolved")):
+        return ""
+    nxt = {
+        phases.PROBE: "EXPLAIN",
+        phases.EXPLAIN: "EXAMPLES",
+        phases.EXAMPLES: "CHECK",
+        phases.DIAGNOSE: "CHECK",
+        phases.FORMAL: "DONE" if state["mode"] == "have_to" else "MAKE_SOMETHING or DONE",
+        phases.MAKE_SOMETHING: "DONE",
+    }[state["phase"]]
+    return (
+        f"Pacing: the learner has replied {used} times in this phase (budget {budget}). Respond to their last "
+        f"message in at most two sentences and call advance_phase(to='{nxt}') in this turn. Do not open a new "
+        "sub-topic or ask another question in this phase."
+    )
 
 
 def sim_status_line(conn: sqlite3.Connection, state: dict, concept: dict) -> str:
@@ -140,6 +177,7 @@ def build_system_prompt(conn: sqlite3.Connection, state: dict) -> str:
         style_rules=STYLE_RULES.get(state["style"], ""),
         phase=state["phase"],
         phase_goal=phase_goal(state["phase"], state["mode"], state),
+        pacing=pacing_line(state),
         sim_status=sim_status_line(conn, state, concept),
         check_status=check_status,
         router_guidance=guidance,

@@ -25,6 +25,21 @@ class SessionError(RuntimeError):
     pass
 
 
+def is_review(conn, concept: dict) -> bool:
+    """A concept the learner has already shown they know, or was taught and failed, is reviewed by
+    retrieval first (FEYNMAN_DESIGN.md §13.1). One that only failed a background diagnostic was never
+    taught, so it still gets the full lesson."""
+    mastery = concept["state"]["mastery"]
+    if mastery in ("passed_once", "mastered"):
+        return True
+    if mastery != "learning":
+        return False
+    taught = conn.execute(
+        "SELECT 1 FROM checks WHERE concept_id = ? AND kind != 'diagnostic' AND final = 1 LIMIT 1", (concept["id"],)
+    ).fetchone()
+    return taught is not None
+
+
 _session_locks: dict[int, threading.Lock] = defaultdict(threading.Lock)
 
 
@@ -77,7 +92,9 @@ class SessionRunner:
                 conn.close()
             yield from self._start_concept(session_id, 0)
 
-    def send(self, session_id: int, text: str, sim_events: list[dict] | None = None) -> Iterator[dict]:
+    def send(
+        self, session_id: int, text: str, sim_events: list[dict] | None = None, confidence: str | None = None
+    ) -> Iterator[dict]:
         text = text.strip()
         if not text and not sim_events:
             raise SessionError("Empty message.")
@@ -91,7 +108,7 @@ class SessionRunner:
                 yield self._event(session_id, {"type": "sim_report", "count": len(sim_events)})
             if text:
                 yield self._event(session_id, {"type": "message", "role": "learner", "text": text})
-            yield from self._run(session_id, concept_id, Command(resume={"text": text, "sim_events": sim_events}))
+            yield from self._run(session_id, concept_id, Command(resume={"text": text, "sim_events": sim_events, "confidence": confidence}))
 
     def retry(self, session_id: int) -> Iterator[dict]:
         """Resume a turn that failed mid-way (e.g. an LLM error)."""
@@ -187,12 +204,13 @@ class SessionRunner:
             promote_external_prereqs(conn, concept_id)
             style = teaching_style(conn, concept_id)
             concept = repo.get_concept(conn, concept_id)
+            review = is_review(conn, concept)
         finally:
             conn.close()
         if self.deps.settings.sims_enabled and concept["sim_idea"]:
             jobs.ensure_started(self.deps, concept_id, session_id)  # builds while the learner is still in PROBE/EXPLAIN
 
-        phase = phases.entry_phase(style.style)
+        phase = phases.entry_phase(style.style, review)
         state = initial_state(
             session_id=session_id,
             course_id=concept["course_id"],
@@ -200,7 +218,8 @@ class SessionRunner:
             mode=session["mode"],
             style=style.style,
             phase=phase,
-            prereqs_pending=style.prereqs_to_diagnose,
+            prereqs_pending=[] if review else style.prereqs_to_diagnose,
+            review=review,
         )
         state["messages"] = [system_note("A new concept starts now. Open the lesson according to the current phase.")]
         yield self._event(
@@ -213,6 +232,7 @@ class SessionRunner:
                 "total": len(session["chosen_plan"]),
                 "style": style.style,
                 "phase": phase,
+                "review": review,
             },
         )
         yield from self._run(session_id, concept_id, state)

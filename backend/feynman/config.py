@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     tutor_model: str = "gemini-3.1-pro-preview"
     utility_model: str = "gemini-3.8-flash"
     cheap_model: str = "gemini-3.5-flash-lite"
+    # Grading is the only writer of mastery, so it has its own setting: changing the utility model
+    # must not silently change the grader. Empty = use UTILITY_MODEL.
+    judge_model: str = ""
+    # Judge runs per answer. With more than one the middle verdict is kept and disagreement marks the
+    # grade as uncertain. 3 costs three judge calls per attempt.
+    judge_samples: int = 1
     # LLM purpose -> thinking level ("minimal" | "low" | "medium" | "high"), e.g. THINKING_LEVELS={"sidechat":"low"}.
     # Purposes not listed use the model's default. Not every model accepts every level.
     thinking_levels: dict[str, str] = {}
@@ -43,12 +49,21 @@ class Settings(BaseSettings):
         return v if v.is_absolute() else (REPO_ROOT / v).resolve()
 
     @property
+    def grader_model(self) -> str:
+        return self.judge_model or self.utility_model
+
+    @property
     def db_path(self) -> Path:
         return self.feynman_data_dir / "feynman.db"
 
     @property
     def checkpoints_path(self) -> Path:
         return self.feynman_data_dir / "checkpoints.db"
+
+    @property
+    def key_path(self) -> Path:
+        """A Gemini key entered in the app. The data dir is git-ignored; the file is owner-readable only."""
+        return self.feynman_data_dir / "gemini_api_key"
 
     @property
     def pdf_dir(self) -> Path:

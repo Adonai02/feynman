@@ -75,6 +75,7 @@ class GeminiClient:
         google_search: bool = False,
         temperature: float | None = None,
     ) -> LLMResponse:
+        import httpx
         from google.genai import errors, types
 
         gemini_tools: list[types.Tool] = []
@@ -130,6 +131,14 @@ class GeminiClient:
                     continue
                 self._log(purpose, model, None, thinking_level, start, str(e), request, None)
                 raise LLMError(f"{purpose}: Gemini API error: {e}") from e
+            except httpx.TransportError as e:
+                # A dropped connection or timeout: nothing reached the model, so it is safe to send again.
+                last_error = e
+                if attempt < self._max_retries:
+                    time.sleep(min(2**attempt, 20))
+                    continue
+                self._log(purpose, model, None, thinking_level, start, f"{type(e).__name__}: {e}", request, None)
+                raise LLMError(f"{purpose}: could not reach Gemini ({type(e).__name__}). Check the connection.") from e
         else:  # pragma: no cover
             raise LLMError(str(last_error))
 

@@ -26,10 +26,25 @@ class Deps:
         if self._llm is not None:
             return self._llm
         return GeminiClient(
-            self.settings.gemini_api_key,
+            self.gemini_api_key,
             on_call=db_call_logger(self.settings.db_path),
             thinking_levels=self.settings.thinking_levels,
         )
+
+    @property
+    def gemini_api_key(self) -> str:
+        """The key from the environment or .env, else the one saved from the app (Settings screen)."""
+        if self.settings.gemini_api_key:
+            return self.settings.gemini_api_key
+        path = self.settings.key_path
+        return path.read_text().strip() if path.exists() else ""
+
+    def save_gemini_api_key(self, key: str) -> None:
+        path = self.settings.key_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(key.strip())
+        path.chmod(0o600)
+        self.__dict__.pop("llm", None)  # the next call builds a client with the new key
 
     @cached_property
     def sim_verifier(self) -> Callable[[str], list[str]]:

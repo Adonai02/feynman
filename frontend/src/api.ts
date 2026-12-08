@@ -1,4 +1,4 @@
-import type { StudyEvent } from './types'
+import type { Confidence, StudyEvent } from './types'
 
 export class ApiError extends Error {
   status: number
@@ -85,8 +85,31 @@ export function timeAgo(iso: string | null | undefined): string {
 export const MASTERY_LABEL: Record<string, string> = {
   unseen: 'Not studied',
   learning: 'Learning',
-  passed_once: 'Passed once',
+  passed_once: 'In progress',
   mastered: 'Mastered',
+}
+
+/** Passed checks on separate days that a concept needs before it counts as mastered. */
+export const PASSES_NEEDED = 3
+
+/** Mastery in words, with the pass count when there is one ("2 of 3 passes"). */
+export function masteryText(mastery: string, passes?: number | null, needed: number = PASSES_NEEDED): string {
+  if (mastery === 'mastered' || mastery === 'unseen' || passes === null || passes === undefined) {
+    return MASTERY_LABEL[mastery] ?? mastery
+  }
+  return `${passes} of ${needed} ${needed === 1 ? 'pass' : 'passes'}`
+}
+
+export const CONFIDENCE_LABEL: Record<Confidence, string> = {
+  low: 'Guessing',
+  medium: 'Fairly sure',
+  high: 'Certain',
+}
+
+/** Whole days until a calendar date (YYYY-MM-DD), never negative. */
+export function daysUntil(date: string | null | undefined): number | null {
+  if (!date) return null
+  return Math.max(0, Math.ceil((new Date(`${date}T12:00:00`).getTime() - Date.now()) / 86_400_000))
 }
 
 export const PHASE_LABEL: Record<string, string> = {

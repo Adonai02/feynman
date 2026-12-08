@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Link, useParams, useSearchParams } from 'react-router-dom'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { api, formatDate } from '../api'
+import { ConfirmButton } from '../components/ConfirmButton'
 import { OpenSessions } from '../components/OpenSessions'
 import { useOpenSessions } from '../components/useOpenSessions'
 import { MaterialsTab } from './MaterialsTab'
@@ -18,6 +19,7 @@ export function CoursePage() {
   const [error, setError] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const openSessions = useOpenSessions(id)
+  const navigate = useNavigate()
 
   const load = useCallback(() => api<Course>(`/courses/${id}`).then(setCourse, (e) => setError(e.message)), [id])
   useEffect(() => {
@@ -34,6 +36,15 @@ export function CoursePage() {
   async function patch(fields: { exam_date?: string | null; default_mode?: Mode }) {
     try {
       setCourse(await api<Course>(`/courses/${id}`, { method: 'PATCH', json: fields }))
+    } catch (e) {
+      setError((e as Error).message)
+    }
+  }
+
+  async function remove() {
+    try {
+      await api(`/courses/${id}`, { method: 'DELETE' })
+      navigate('/')
     } catch (e) {
       setError((e as Error).message)
     }
@@ -91,6 +102,15 @@ export function CoursePage() {
       {tab === 'materials' && <MaterialsTab course={course} onChange={load} />}
       {tab === 'syllabus' && <SyllabusTab course={course} />}
       {tab === 'progress' && <ProgressTab course={course} />}
+
+      <div className="page-end">
+        <ConfirmButton
+          label="Delete course"
+          confirmLabel="Delete this course for good"
+          note="This removes the syllabus, your progress, all sessions and the PDFs. It cannot be undone."
+          onConfirm={remove}
+        />
+      </div>
     </div>
   )
 }

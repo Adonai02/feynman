@@ -24,6 +24,9 @@ frontend/
       SlideViewer.tsx   SlideContent + the slide modal (used by the syllabus)
       useSlide.ts       loads a page by id or by deck + page number
       SimulationCard.tsx  sandboxed simulation iframe, postMessage bridge, predict-first lock
+      KeySetup.tsx      first-run card: paste a Gemini key, it is checked and saved (replaces the .env banner)
+      ConfirmButton.tsx inline two-click confirm for destructive actions
+      ReasonField.tsx   inline reason input for grade overrides
       OpenSessions.tsx  "Pick up where you left off" card: open sessions with a Resume link
       useOpenSessions.ts  loads a course's started, not-ended sessions
     pages/
@@ -40,6 +43,7 @@ frontend/
       Transcript.tsx    concept blocks → phase segments → events
       Cards.tsx         CheckCard, ResultCard, Sources
       Composer.tsx      main input; graded mode while a check is open; /side command
+      SessionEnd.tsx    summary card when the session ends: each concept's result and when it comes back
       SideChatStack.tsx active side chat docked above the composer
       Workbench.tsx     right column: tabs for simulations and cited slides
       icons.tsx         small stroke icons
@@ -51,12 +55,12 @@ frontend/
 
 | Route | Screen | Backend calls |
 |---|---|---|
-| `/` | **Home**: "What are we learning today?" topic box (open-topic mode), course cards with a mastery bar, new-course form | `GET /courses`, `POST /courses`, `POST /topics` |
-| `/courses/:id?tab=materials\|syllabus\|progress` | **Course**: editable exam date, have-to/want-to default, **Study** button (**New session** when one is open); open sessions with **Resume**; tabs below. Open topics (no PDFs) hide Materials | `GET/PATCH /courses/:id`, `GET /courses/:id/sessions` |
-| ↳ Materials | Drag-and-drop PDFs; table of decks with status/progress; polls every 2 s while anything is processing; Retry on failure | `POST /courses/:id/documents`, `GET …/documents`, `POST /documents/:id/retry` |
+| `/` | **Home**: "What are we learning today?" topic box (open-topic mode); **Today**: one action per course (Resume a session active in the last two days, else Review what is due, else Start the next concept) with a time estimate, never a backlog total; course cards with "N of M mastered · K to go · exam in D days" and a mastery bar; new-course form | `GET /today`, `GET /courses`, `POST /courses`, `POST /topics` |
+| `/courses/:id?tab=materials\|syllabus\|progress` | **Course**: editable exam date, have-to/want-to default, **Study** button (**New session** when one is open); open sessions with **Resume**; tabs below; **Delete course** at the bottom (two clicks). Open topics (no PDFs) hide Materials | `GET/PATCH/DELETE /courses/:id`, `GET /courses/:id/sessions` |
+| ↳ Materials | Drag-and-drop PDFs; table of decks with status/progress; polls every 2 s while anything is processing; Retry on failure; Remove a deck (concepts and progress are kept) | `POST /courses/:id/documents`, `GET …/documents`, `POST /documents/:id/retry`, `DELETE /documents/:id` |
 | ↳ Syllabus | Ordered concept list: expand to edit name, summary, prerequisites (chips), assumed background, simulation idea; see slides, sources, lecturer's questions; move ↑/↓, add, remove; **Save draft** / **Accept list** | `GET/PUT /courses/:id/concepts` |
-| ↳ Progress | Per concept: mastery, next review, last check (with "Mark as passed/failed" override), recent mistakes by failure type; "Saved for later" tangents (add as concept / dismiss); "What fixed which mistake" router stats | `GET …/progress`, `GET …/tangents`, `POST /checks/:id/override`, `PATCH /tangents/:id` |
-| `/courses/:id/plan` | **Plan**: open sessions with **Resume** on top; proposal (reviews + new concepts), time budget, mode toggle, add any other concept, **Start session** (asks first when a session is open, since starting closes it) | `POST /courses/:id/sessions`, `GET …/concepts`, `GET /courses/:id/sessions` |
+| ↳ Progress | Per concept: mastery with "n of 3 passes", next review, last check (marked "close call" when the grade was uncertain; "Mark as passed/failed" override with an inline reason), recent mistakes by failure type; **Sessions**: date, concepts, checks passed, cost, Resume/Reopen; "Saved for later" tangents (add as concept / dismiss); "What fixed which mistake" router stats. No charts, by decision (FEYNMAN_DESIGN §13.8) | `GET …/progress`, `GET …/sessions`, `GET …/tangents`, `POST /checks/:id/override`, `PATCH /tangents/:id` |
+| `/courses/:id/plan` | **Plan**: open sessions with **Resume** on top; "Today's plan | Practice exam" toggle (practice re-plans with `practice: true`; a callout suggests it when an exam date is set); proposal (reviews listed as "Review 1 · from memory" without the concept name, + new concepts), time budget, mode toggle, add any other concept, **Start session** (asks inline first when a session is open, since starting closes it) | `POST /courses/:id/sessions`, `GET …/concepts`, `GET /courses/:id/sessions` |
 | `/sessions/:id` | **Study** (below) | see §4 |
 
 ---
@@ -114,8 +118,15 @@ Three columns: **rail | conversation | workbench**.
 | `concept_done` | "Finished · mastery · next review" chip under the block |
 | `error` | Error text; if it's the last event, a **Retry last turn** button (`POST /sessions/:id/retry`) |
 
+**Reviews:** a block whose `concept_started` has `review: true` shows the steps "Recall" (+ Repair if it fails) instead of the full loop, and hides the concept's name ("Review 2 of 5 · from memory" in the header, the rail and the check card) until a final `check_result` arrives or the session ends. Working out which idea a question is about is part of the recall (FEYNMAN_DESIGN §13.1).
+
+**Result card:** once a check is resolved it lists the key ideas the answer showed and missed, three dots with "Pass n of 3 on separate days" (or "Passed · counts toward mastery on a later day" when `counted` is false), a line when confidence and outcome disagree, and a note next to the override link when the grade was `uncertain`. The override asks for its reason inline.
+
+**Session end:** `SessionEnd` replaces the composer's place in the transcript with each concept's result, when it comes back, the next review date, and links to the course and to Today.
+
 **Graded checks:** while `openCheck` is set:
 - the composer gets an accent ring and the label "Graded answer · attempt n of 2 · this counts toward mastery";
+- the composer asks "How sure are you?" (Guessing / Fairly sure / Certain). One must be picked before the answer can be sent; it is sent as `confidence` and resets after each send (§13.5);
 - the side chat stack collapses into "Side chat is paused until you answer the check", and the rail's side chat list dims with a "Paused" badge (the API also returns 409);
 - the workbench slides closed so the answer comes from memory, and citation clicks show "Slides open again after the check".
 

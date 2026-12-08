@@ -3,7 +3,11 @@
 The model asks to move with `advance_phase`; this module decides. Invariants:
 - A check item must be resolved before leaving CHECK.
 - FORMAL needs a passed check in this concept run.
-- DONE needs a graded check in this run; in have-to mode a pass also needs FORMAL.
+- DONE needs a graded check in this run; in have-to mode a pass also needs FORMAL,
+  except in a review (the formal version was covered when the concept was first learned).
+
+Pacing: each teaching phase has a budget of learner replies (FEYNMAN_DESIGN.md §13.2).
+The budget is advice to the tutor, not a guard: the learner is never cut off mid-thought.
 """
 
 from feynman.learner.policy import DIAGNOSE_PREREQS, WORKED_EXAMPLE
@@ -33,7 +37,26 @@ ALLOWED: dict[str, set[str]] = {
 }
 
 
-def entry_phase(style: str) -> str:
+# Learner replies a phase may take before the tutor is told to move on: (have_to, want_to).
+# CHECK and PREREQ_CHECK are bounded by the two-attempt ladder instead.
+TURN_BUDGET: dict[str, tuple[int, int]] = {
+    PROBE: (1, 3),
+    EXPLAIN: (2, 3),
+    EXAMPLES: (4, 5),
+    DIAGNOSE: (4, 4),
+    FORMAL: (3, 4),
+    MAKE_SOMETHING: (3, 4),
+}
+
+
+def turn_budget(phase: str, mode: str) -> int | None:
+    budget = TURN_BUDGET.get(phase)
+    return None if budget is None else budget[0 if mode == "have_to" else 1]
+
+
+def entry_phase(style: str, review: bool = False) -> str:
+    if review:
+        return CHECK  # retrieval first; re-teach only if it fails
     if style == DIAGNOSE_PREREQS:
         return PREREQ_CHECK
     if style == WORKED_EXAMPLE:
@@ -72,6 +95,7 @@ def validate_transition(state: dict, to: str) -> str | None:
     if to == DONE:
         if not state.get("graded_any"):
             return "Cannot finish a concept without at least one graded check."
-        if mode == "have_to" and state.get("last_check_passed") and not state.get("formal_done"):
+        needs_formal = mode == "have_to" and not state.get("review")
+        if needs_formal and state.get("last_check_passed") and not state.get("formal_done"):
             return "In have-to mode the FORMAL (complex) version is required before finishing."
     return None

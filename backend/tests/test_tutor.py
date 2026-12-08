@@ -234,3 +234,145 @@ def test_starting_a_session_closes_open_ones_in_the_same_course(deps, conn, fake
     assert repo.list_events(conn, first)[-1]["payload"] == {"reason": f"superseded by session {second}"}
     assert repo.get_session(conn, second)["ended_at"] is None
     assert repo.get_session(conn, other_sid)["ended_at"] is None
+
+
+def test_review_opens_with_a_check_and_finishes_on_a_pass(deps, conn, fake_llm):
+    """A concept passed before is reviewed by recalling it: no probe, no explanation, no formal step."""
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id IN (?, ?)", (bfs, dij))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="Why non-negative weights?"))
+    f.queue("tutor", text="Review from memory: why non-negative weights?")
+    ev = events_of(runner.start(sid, [dij], "have_to"))
+    assert ev[0]["phase"] == "CHECK" and ev[0]["review"] is True
+    assert "spaced review" in f.requests[0]["system"]
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.9))
+    f.queue("tutor", calls=[("advance_phase", {"to": "DONE", "reason": "review passed"})])
+    f.queue("tutor", text="Right: a closed vertex could get cheaper later.")
+    ev = events_of(runner.send(sid, "a closed vertex could later get a cheaper path"))
+    grading = f.requests[-2]["messages"][-1].parts[0].function_response.response
+    assert "do not re-teach" in grading["instruction"]
+    assert types(ev)[-2:] == ["concept_done", "session_done"]  # DONE allowed without FORMAL in a review
+
+
+def test_a_concept_that_only_failed_a_background_diagnostic_still_gets_the_lesson(deps, conn, fake_llm):
+    from feynman.session.outer import is_review
+
+    from .conftest import insert_final_check, make_session
+
+    course, bfs, dij = setup_course(conn)
+    other = make_session(conn, course)
+    insert_final_check(conn, bfs, other, passed=False, kind="diagnostic")
+    conn.execute("UPDATE concept_state SET mastery = 'learning' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    assert is_review(conn, repo.get_concept(conn, bfs)) is False  # never taught
+
+    insert_final_check(conn, bfs, other, passed=False, kind="quiz")
+    assert is_review(conn, repo.get_concept(conn, bfs)) is True  # taught and failed: recall first, then repair
+
+
+def test_pacing_tells_the_tutor_to_move_on_when_a_phase_runs_long(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once' WHERE concept_id = ?", (bfs,))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+    f.queue("tutor", text="Predict: what happens with a negative edge?")
+    events_of(runner.start(sid, [dij], "have_to"))
+    assert "Pacing:" not in f.requests[-1]["system"]
+
+    # Have-to mode gives the probe one reply; after it the tutor is told to advance.
+    f.queue("tutor", calls=[("advance_phase", {"to": "EXPLAIN", "reason": "probe done"})])
+    f.queue("tutor", text="Here is the idea...")
+    events_of(runner.send(sid, "it breaks, I think"))
+    probe_turn, explain_turn = f.requests[-2]["system"], f.requests[-1]["system"]
+    assert "Pacing: the learner has replied 1 times in this phase (budget 1)" in probe_turn
+    assert "advance_phase(to='EXPLAIN')" in probe_turn
+    assert "Pacing:" not in explain_turn  # the count restarts with the new phase
+
+
+def test_grading_scores_per_key_idea_and_carries_confidence_and_reference(deps, conn, fake_llm):
+    """The score comes from the judge's idea-by-idea decisions, the reference answer reaches the judge,
+    and what the learner said about their confidence changes the feedback and the schedule."""
+    from feynman.checks.judge import IdeaVerdict
+
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once', spaced_passes = 1 WHERE concept_id IN (?, ?)", (bfs, dij))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="Q1?", reference_answer="Because closed vertices are final."))
+    f.queue("tutor", text="Q1?")
+    events_of(runner.start(sid, [dij], "have_to"))
+    assert "(none yet)" in next(r for r in f.requests if r["purpose"] == "check_item")["messages"][0].text
+
+    # Both ideas shown, but the model's own `score` field says 0: code computes the score from the ideas.
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue(
+        "judge",
+        parsed=JudgeVerdict(
+            reasoning="Both ideas are present.",
+            ideas=[IdeaVerdict(idea=1, evidence="closed is final", demonstrated=True), IdeaVerdict(idea=2, demonstrated=True)],
+            score=0.0,
+        ),
+    )
+    f.queue("tutor", calls=[("advance_phase", {"to": "DONE", "reason": "ok"})])
+    f.queue("tutor", text="Right, and here is why.")
+    ev = events_of(runner.send(sid, "closed vertices are final", confidence="low"))
+    judge_prompt = next(r for r in reversed(f.requests) if r["purpose"] == "judge")["messages"][0].text
+    assert "Because closed vertices are final." in judge_prompt and "1. idea 1" in judge_prompt
+    result = next(e for e in ev if e["type"] == "check_result")
+    assert result["passed"] and result["score"] == 1.0 and result["confidence"] == "low"
+    assert result["key_ideas"] == [{"idea": "idea 1", "shown": True}, {"idea": "idea 2", "shown": True}]
+    assert (result["spaced_passes"], result["passes_needed"], result["counted"]) == (1, 3, False)  # the earlier pass has no date to be later than, so this one does not add
+    grading = f.requests[-2]["messages"][-1].parts[0].function_response.response
+    assert "right but unsure" in grading["instruction"]
+    row = conn.execute("SELECT confidence, reference_answer, uncertain FROM checks WHERE concept_id = ?", (dij,)).fetchone()
+    assert tuple(row) == ("low", "Because closed vertices are final.", 0)
+
+
+def test_a_new_check_is_told_what_was_asked_before_and_first_attempt_hides_the_ideas(deps, conn, fake_llm):
+    course, bfs, dij = setup_course(conn)
+    conn.execute("UPDATE concept_state SET mastery = 'passed_once', spaced_passes = 1 WHERE concept_id IN (?, ?)", (bfs, dij))
+    conn.commit()
+    runner, sid = start_session(deps, course, [dij])
+    f = fake_llm
+    f.queue("tutor", calls=[("start_check", {"kind": "quiz"})])
+    f.queue("rubric", parsed=RUBRIC)
+    f.queue("check_item", parsed=CheckQuestion(question="Why non-negative weights?"))
+    f.queue("tutor", text="Why non-negative weights?")
+    events_of(runner.start(sid, [dij], "have_to"))
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.65, "wrong_model"))
+    f.queue("tutor", text="Not yet. Think about what closing a vertex assumes.")
+    ev = events_of(runner.send(sid, "because it is faster", confidence="high"))
+    result = next(e for e in ev if e["type"] == "check_result")
+    assert result["final"] is False and result["key_ideas"] is None  # the list would give the answer away
+    assert result["uncertain"] is True  # 0.65 is within 0.1 of the 0.7 pass mark
+
+    f.queue("tutor", calls=[("submit_answer_for_grading", {})])
+    f.queue("judge", parsed=verdict(0.2, "wrong_model"))
+    f.queue("tutor", calls=[("advance_phase", {"to": "CHECK", "reason": "retest"}), ("start_check", {"kind": "quiz"})])
+    f.queue("check_item", parsed=CheckQuestion(question="What if one edge were negative?"))
+    f.queue("tutor", text="What if one edge were negative?")
+    ev = events_of(runner.send(sid, "negative is bad", confidence="high"))
+    grading = next(
+        p.function_response.response
+        for r in f.requests[-3:]
+        for p in r["messages"][-1].parts
+        if p.function_response and "attempt_no" in p.function_response.response
+    )
+    assert "sure and wrong" in grading["instruction"]
+    asked = [r for r in f.requests if r["purpose"] == "check_item"][-1]["messages"][0].text
+    assert "- Why non-negative weights?" in asked

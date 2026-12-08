@@ -1,4 +1,5 @@
 import json
+from typing import Literal
 
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field, model_validator
@@ -7,7 +8,7 @@ from feynman.api.sse import sse_response
 from feynman.db import repo
 from feynman.db.conn import transaction
 from feynman.deps import get_deps
-from feynman.learner.mastery import MasteryError, apply_override
+from feynman.learner.mastery import MASTERY_PASSES, MasteryError, apply_override
 from feynman.session.outer import SessionError, SessionRunner
 from feynman.session.planner import propose_plan
 from feynman.sidechat.chat import side_chat
@@ -27,6 +28,7 @@ def runner() -> SessionRunner:
 
 class PlanIn(BaseModel):
     minutes: int | None = Field(default=None, ge=5, le=240)
+    practice: bool = False  # a practice exam: everything studied so far, from memory
 
 
 class StartIn(BaseModel):
@@ -42,6 +44,8 @@ class SideChatIn(BaseModel):
 class MessageIn(BaseModel):
     text: str = Field(default="", max_length=20000)
     sim_events: list[dict] | None = Field(default=None, max_length=50)
+    # How sure the learner is of a graded answer, given before they see the grade.
+    confidence: Literal["low", "medium", "high"] | None = None
 
     @model_validator(mode="after")
     def _something_to_send(self):
@@ -68,7 +72,7 @@ def plan_session(course_id: int, body: PlanIn):
     try:
         if repo.get_course(conn, course_id) is None:
             raise HTTPException(404, "Course not found")
-        proposal = propose_plan(conn, deps.settings, course_id, body.minutes)
+        proposal = propose_plan(conn, deps.settings, course_id, body.minutes, practice=body.practice)
     finally:
         conn.close()
     session_id = runner().create(course_id, proposal)
@@ -82,7 +86,7 @@ def start_session(session_id: int, body: StartIn):
 
 @router.post("/sessions/{session_id}/messages")
 def send_message(session_id: int, body: MessageIn):
-    return sse_response(runner().send(session_id, body.text, body.sim_events))
+    return sse_response(runner().send(session_id, body.text, body.sim_events, body.confidence))
 
 
 @router.post("/sessions/{session_id}/retry")
@@ -133,8 +137,13 @@ def list_sessions(course_id: int):
     try:
         rows = conn.execute(
             "SELECT s.id, s.mode, s.chosen_plan_json, s.current_index, s.started_at, s.ended_at, s.created_at,"
-            " (SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id) AS last_event_at"
-            " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL ORDER BY s.id DESC LIMIT 20",
+            " (SELECT MAX(e.created_at) FROM session_events e WHERE e.session_id = s.id) AS last_event_at,"
+            " (SELECT SUM(l.cost_usd) FROM llm_calls l WHERE l.session_id = s.id) AS cost_usd,"
+            " (SELECT COUNT(*) FROM checks ch WHERE ch.session_id = s.id AND ch.final = 1 AND ch.kind != 'diagnostic')"
+            "   AS checks,"
+            " (SELECT COUNT(*) FROM checks ch WHERE ch.session_id = s.id AND ch.final = 1 AND ch.kind != 'diagnostic'"
+            "   AND COALESCE(ch.learner_override, ch.passed) = 1) AS checks_passed"
+            " FROM sessions s WHERE s.course_id = ? AND s.started_at IS NOT NULL ORDER BY s.id DESC LIMIT 50",
             (course_id,),
         ).fetchall()
         out = []
@@ -153,7 +162,12 @@ def override(check_id: int, body: OverrideIn):
     conn = get_deps().db()
     try:
         state = apply_override(conn, check_id, body.passed, body.reason)
-        return {"ok": True, "mastery": state["mastery"], "due_at": state["due_at"]}
+        return {
+            "ok": True,
+            "mastery": state["mastery"],
+            "spaced_passes": state["spaced_passes"],
+            "due_at": state["due_at"],
+        }
     except MasteryError as e:
         raise HTTPException(400, str(e)) from e
     finally:
@@ -172,7 +186,7 @@ def progress(course_id: int):
                 (c["id"],),
             ).fetchall()
             last = conn.execute(
-                "SELECT id, score, passed, learner_override, created_at FROM checks"
+                "SELECT id, score, passed, learner_override, uncertain, confidence, created_at FROM checks"
                 " WHERE concept_id = ? AND final = 1 ORDER BY id DESC LIMIT 1",
                 (c["id"],),
             ).fetchone()
@@ -181,6 +195,7 @@ def progress(course_id: int):
                     "id": c["id"],
                     "name": c["name"],
                     "mastery": c["state"]["mastery"],
+                    "spaced_passes": c["state"]["spaced_passes"],
                     "due_at": c["state"]["due_at"],
                     "last_review_at": c["state"]["last_review_at"],
                     "recent_errors": [dict(e) for e in errors],
@@ -193,7 +208,7 @@ def progress(course_id: int):
             " WHERE k.course_id = ? AND r.resolved IS NOT NULL GROUP BY r.failure_type, r.response",
             (course_id,),
         ).fetchall()
-        return {"concepts": out, "router": [dict(r) for r in router_stats]}
+        return {"concepts": out, "router": [dict(r) for r in router_stats], "passes_needed": MASTERY_PASSES}
     finally:
         conn.close()
 

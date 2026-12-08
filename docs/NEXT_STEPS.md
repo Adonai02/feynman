@@ -6,6 +6,18 @@ Already done (2026-10-21): cost per call, including thinking tokens (`llm_calls.
 
 ---
 
+## 0. After the 2026-11-16 evidence review
+
+Done on the `product-v2` branch (FEYNMAN_DESIGN §13): retrieval-first reviews, reply budgets per phase, three-pass mastery, per-idea judge with a reference answer, confidence with graded answers, spacing-aware exam cap, practice exams, Today home, key setup in the app, deleting courses and decks, session history with cost.
+
+Before anything else:
+1. **Use it for two weeks and read the four measures in FEYNMAN_DESIGN §13.10**, first of all whether lessons now reach a graded check.
+2. **Run `cd backend && uv run python -m evals.run_evals --only judge,tutor` once** on the new judge prompt and tutor rules. Nothing in this branch was run against the live model: the tests use the scripted `FakeLLM`. The judge eval set labels are still drafts.
+3. **Try `JUDGE_SAMPLES=3`** on the judge eval and compare agreement and cost.
+4. **Tune** the reply budgets (`tutor/phases.py:TURN_BUDGET`) and the pass penalty from real sessions.
+
+Candidates with evidence, not built: a hint button (so asking for a hint cannot be graded as an answer), one opt-in reminder at a time the learner picks, photo of a derivation as transcribe → confirm → grade.
+
 ## 1. Costs
 
 1. **Baseline.** Run `make eval` (`--only judge,tutor` is enough) and a real study session, then `python -m feynman.cli usage --session N`. This gives the real cost per purpose and per session (FEYNMAN_DESIGN §10).
@@ -46,7 +58,7 @@ The cheap candidates run locally on a Mac with enough unified memory (about 32 G
 1. **`OpenAICompatClient`** next to `GeminiClient`, implementing the `LLMClient` protocol. One client covers OpenRouter, Together, Fireworks, vLLM, llama.cpp, LM Studio and Ollama. Each role picks a provider, e.g. `UTILITY_MODEL=openrouter:z-ai/glm-5.3-flash`. Logging, cost and scope already live in `db_call_logger`, so the new client only has to fill the same record; add the new models to `llm/pricing.py`.
 2. **Replace search grounding.** `google_search=True` only exists on Gemini. Options: a search API (Tavily, Brave, Exa) or SearXNG run locally, with the model summarizing the results and citing them. Or keep `search_web` alone on Gemini Flash-Lite.
 3. **Structured output.** The judge, extraction and rubrics use `response_schema`. Choose providers that enforce a JSON schema, and keep the Pydantic validation as a backup.
-4. **A separate `JUDGE_MODEL`.** Grading is the only thing that writes mastery (§5.3.1), so it shouldn't change just because the utility model does. Check any new judge against your grade overrides.
+4. **A separate `JUDGE_MODEL`** (the setting exists since 2026-11-16). Grading is the only thing that writes mastery (§5.3.1), so it shouldn't change just because the utility model does. Check any new judge against your grade overrides.
 5. **Compare with evals.** Run `run_evals.py` per role on Gemini, then on the candidate. Also replay real calls from `llm_payloads` (e.g. the tutor turns and judge calls of a real session) against the candidate and compare the answers.
 
 ### Order
@@ -56,8 +68,8 @@ The cheap candidates run locally on a Mac with enough unified memory (about 32 G
 
 ## 3. Sessions UI
 
-- **Past sessions list.** Open sessions can be resumed from the course and plan pages (2026-10-21). Ended ones still only reopen by URL; a history list (e.g. on the Progress tab) would read the same `GET /courses/{id}/sessions`.
-- **Cost per session.** Show `GET /sessions/{id}/usage` in the session view or the Progress tab.
+- Done 2026-11-16: past sessions with checks passed and cost are listed on the Progress tab.
+- **Cost by purpose for one session.** `GET /sessions/{id}/usage` has the breakdown; the UI shows only the total.
 
 ## 4. Storage housekeeping
 
